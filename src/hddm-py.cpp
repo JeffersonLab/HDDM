@@ -347,6 +347,132 @@ int main(int argC, char* argV[])
    "   #define PyInt_AsLong PyLong_AsLong\n"
    "#endif\n"
    "\n"
+   << R"PYPRE(
+// Particle_t attributes: the getters return the particle name, e.g.
+// "Proton"; the setters accept that name, the name in any case ("proton"),
+// an integer code (14 or "14"), or "Name(code)" as hddm-xml writes it, so
+// that the value returned by a getter can always be assigned back.
+
+#include <map>
+#include <string>
+#include <cctype>
+#include <cerrno>
+#include <cstdlib>
+#include <climits>
+
+static inline std::string _hddm_lowercase(std::string s)
+{
+   for (auto &c : s)
+      c = std::tolower((unsigned char)c);
+   return s;
+}
+
+static inline bool _hddm_parseInteger(const std::string &s, long &val)
+{
+   if (s.empty() || s.find_first_not_of("+-0123456789") != std::string::npos)
+      return false;
+   errno = 0;
+   char *end;
+   long v = strtol(s.c_str(), &end, 10);
+   if (*end != 0 || errno != 0 || v < INT_MIN || v > INT_MAX)
+      return false;
+   val = v;
+   return true;
+}
+
+static inline bool _hddm_parseParticleName(const std::string &s, long &val)
+{
+   static std::map<std::string, long> exact, nocase;
+   if (exact.empty()) {
+      // every code that has a name (ParticleType returns
+      // "UnknownParticle" for codes without one)
+      for (long p = 0; p < 1024; ++p) {
+         std::string name(ParticleType((Particle_t)p));
+         if (p != 0 && name == "UnknownParticle")
+            continue;
+         exact.emplace(name, p);
+         nocase.emplace(_hddm_lowercase(name), p);
+      }
+   }
+   auto it = exact.find(s);
+   if (it != exact.end()) {
+      val = it->second;
+      return true;
+   }
+   it = nocase.find(_hddm_lowercase(s));
+   if (it != nocase.end()) {
+      val = it->second;
+      return true;
+   }
+   return false;
+}
+
+// Returns 0 on success, -1 with a Python exception set otherwise.
+static inline int _hddm_Particle_t_from_PyObject(PyObject *value, Particle_t *ptype)
+{
+   if (value == 0) {
+      PyErr_SetString(PyExc_TypeError, "a particle type cannot be deleted");
+      return -1;
+   }
+#if PY_MAJOR_VERSION < 3
+   if (PyInt_Check(value) || PyLong_Check(value)) {
+#else
+   if (PyLong_Check(value)) {
+#endif
+      long v = PyInt_AsLong(value);
+      if (v == -1 && PyErr_Occurred())
+         return -1;
+      *ptype = (Particle_t)v;
+      return 0;
+   }
+   std::string s;
+   if (PyUnicode_Check(value)) {
+      PyObject *bytes = PyUnicode_AsUTF8String(value);
+      if (bytes == 0)
+         return -1;
+      s = PyBytes_AsString(bytes);
+      Py_DECREF(bytes);
+   }
+   else if (PyBytes_Check(value)) {
+      s = PyBytes_AsString(value);
+   }
+   else {
+      PyErr_SetString(PyExc_TypeError, "particle type must be an integer"
+                      " code or a string such as \"Proton\"");
+      return -1;
+   }
+   size_t b = s.find_first_not_of(" \t\n");
+   size_t e = s.find_last_not_of(" \t\n");
+   std::string t = (b == std::string::npos)? "" : s.substr(b, e - b + 1);
+   long val;
+   // a name first: some names contain parentheses, e.g. "a0(980)"
+   if (_hddm_parseParticleName(t, val) || _hddm_parseInteger(t, val)) {
+      *ptype = (Particle_t)val;
+      return 0;
+   }
+   // "Name(code)", as hddm-xml writes it: the code in the last parentheses
+   // is used; a warning is issued if the name does not belong to it
+   size_t open = t.rfind('(');
+   if (open != std::string::npos && t.back() == ')' &&
+       _hddm_parseInteger(t.substr(open + 1, t.size() - open - 2), val))
+   {
+      long named;
+      if (!_hddm_parseParticleName(t.substr(0, open), named) || named != val) {
+         std::string msg = "particle type \"" + t + "\": code " +
+                           std::to_string(val) + " is " +
+                           ParticleType((Particle_t)val) +
+                           " in this version; the code is used";
+         if (PyErr_WarnEx(PyExc_UserWarning, msg.c_str(), 1) < 0)
+            return -1;
+      }
+      *ptype = (Particle_t)val;
+      return 0;
+   }
+   PyErr_Format(PyExc_ValueError, "\"%s\" is not a particle type (expected"
+                " a name, an integer code, or Name(code))", s.c_str());
+   return -1;
+}
+)PYPRE" <<
    "\n"
    "inline void LOG_NEW(PyTypeObject *t, PyTypeObject *subt=0, int own=0) {\n"
    "#if 0\n"
@@ -2835,11 +2961,11 @@ void CodeBuilder::writeClassdef(DOMElement* el)
                    "(_" << tagS.simpleType() << 
                    " *self, PyObject *value, void *closure)\n"
                    "{\n"
-                   "   long var = PyInt_AsLong(value);\n"
-                   "   if (var == -1 && PyErr_Occurred()) {\n"
+                   "   Particle_t var;\n"
+                   "   if (_hddm_Particle_t_from_PyObject(value, &var) != 0) {\n"
                    "      return -1;\n"
                    "   }\n"
-                   "   self->elem->" << setS << "((Particle_t)var);\n"
+                   "   self->elem->" << setS << "(var);\n"
                    "   return 0;\n"
                    "}\n\n";
          setters[attrS] = 1;
