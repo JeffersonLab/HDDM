@@ -64,6 +64,11 @@
 #include <xstream/xdr.h>
 
 #include "particleType.h"
+#include <map>
+#include <set>
+#include <cctype>
+#include <cerrno>
+#include <climits>
 
 using namespace xercesc;
 
@@ -71,6 +76,94 @@ using namespace xercesc;
 #define S(str) str.c_str()
 
 int explicit_repeat_count = 1;
+
+// Particle_t attributes: parse the value as written by hddm-xml, "Name(code)",
+// as a plain integer code, "3", or as a particle name, "Electron" or
+// "electron" (names are matched exactly first, then ignoring case).
+// Returns false if the value is none of these.
+
+static std::string lowercase(std::string s)
+{
+   for (auto &c : s)
+      c = std::tolower((unsigned char)c);
+   return s;
+}
+
+static bool parseInteger(const std::string &s, int32_t &val)
+{
+   if (s.empty() || s.find_first_not_of("+-0123456789") != std::string::npos)
+      return false;
+   errno = 0;
+   char *end;
+   long v = strtol(s.c_str(), &end, 10);
+   if (*end != 0 || errno != 0 || v < INT32_MIN || v > INT32_MAX)
+      return false;
+   val = (int32_t)v;
+   return true;
+}
+
+static bool parseParticleName(const std::string &s, int32_t &val)
+{
+   static std::map<std::string, int32_t> exact, nocase;
+   if (exact.empty()) {
+      // every code that has a name (ParticleType returns
+      // "UnknownParticle" for codes without one)
+      for (int32_t p = 0; p < 1024; ++p) {
+         std::string name(ParticleType((Particle_t)p));
+         if (p != 0 && name == "UnknownParticle")
+            continue;
+         exact.emplace(name, p);
+         nocase.emplace(lowercase(name), p);
+      }
+   }
+   auto it = exact.find(s);
+   if (it != exact.end()) {
+      val = it->second;
+      return true;
+   }
+   it = nocase.find(lowercase(s));
+   if (it != nocase.end()) {
+      val = it->second;
+      return true;
+   }
+   return false;
+}
+
+static bool parseParticleType(std::string s, int32_t &val)
+{
+   size_t b = s.find_first_not_of(" \t\n");
+   size_t e = s.find_last_not_of(" \t\n");
+   s = (b == std::string::npos)? "" : s.substr(b, e - b + 1);
+
+   // a name (some names contain parentheses, e.g. "a0(980)", so this
+   // comes before the "Name(code)" form)
+   if (parseParticleName(s, val))
+      return true;
+
+   // a plain integer code
+   if (parseInteger(s, val))
+      return true;
+
+   // "Name(code)", as hddm-xml writes it: the code in the last parentheses
+   // is what the file holds; the name is checked against it
+   size_t open = s.rfind('(');
+   if (open != std::string::npos && s.back() == ')' &&
+       parseInteger(s.substr(open + 1, s.size() - open - 2), val))
+   {
+      std::string name = s.substr(0, open);
+      int32_t named;
+      if (!parseParticleName(name, named) || named != val) {
+         static std::set<std::string> warned;
+         if (warned.insert(s).second)
+            std::cerr << "xml-hddm: warning: particle type \"" << s
+                      << "\": code " << val << " is "
+                      << ParticleType((Particle_t)val)
+                      << " in this version; the code is used" << std::endl;
+      }
+      return true;
+   }
+   return false;
+}
 
 class HDDMmaker
 {
@@ -505,12 +598,15 @@ void HDDMmaker::outputStream(DOMElement* thisEl, DOMElement* modelEl,
       else if (typeS == "Particle_t")
       {
          int32_t val;
-         for (val = 0; val < 99; val++)
+         if (! parseParticleType(valueS, val))
          {
-            if (valueS == ParticleType((Particle_t)val))
-            {
-               break;
-            }
+            std::cerr
+                 << "xml-hddm: Inconsistency in input xml document" << std::endl
+                 << "tag " << S(thisS) << ", attribute " << S(attrS)
+                 << ": \"" << S(valueS) << "\" is not a particle type"
+                 << " (expected a name, an integer code, or Name(code))"
+                 << std::endl;
+            exit(1);
          }
          ofx << val;
       }
