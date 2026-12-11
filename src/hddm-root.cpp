@@ -385,13 +385,13 @@ class constant_attribute_t : public attribute_t {
 
    void reset() {
       if (value)
-         delete value;
+         delete [] value;
       value = new char[4];
       strncpy(value, "", 4);
    }
    void set(const char *str) {
       if (value)
-	delete value;
+	delete [] value;
       if (!str)
 	return;
       int size = (strlen(str) + 7) / 4 * 4;
@@ -1026,9 +1026,11 @@ void TreeMaker::build(const DOMElement* elem, element_t *parent_element,
       }
       else {
          fColumns[colS] = new constant_attribute_t(nameS);
+         // set the value first: set() reallocates the buffer whose
+         // address the branch keeps
+         ((constant_attribute_t*)fColumns[colS])->set(S(typeS));
          tree->Branch(S(nameS), fColumns[colS]->address(),
                                                 S(XString(nameS + "/C")));
-         ((constant_attribute_t*)fColumns[colS])->set(S(typeS));
       }
       columns[colS] = nameS;
       this_element->add_attribute(fColumns[colS]);
