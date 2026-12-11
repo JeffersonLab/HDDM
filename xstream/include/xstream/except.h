@@ -35,13 +35,14 @@ class fatal_error: public std::ios::failure
             return "xstream";
         }
 
+        mutable std::string msg_;   // what() returns a pointer into this member, valid as long as the exception
         virtual const char* what() const throw()
         {
             try{
-                std::string w=module();
-                w+=":: ";
-                w+=(std::ios::failure::what());
-                return w.c_str();
+                msg_=module();
+                msg_+=":: ";
+                msg_+=(std::ios::failure::what());
+                return msg_.c_str();
             }
             catch(...){
                 return std::ios::failure::what();
