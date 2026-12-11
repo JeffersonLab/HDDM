@@ -3263,7 +3263,7 @@ void CodeBuilder::writeClassimp(DOMElement* el)
       else if (typeS == "boolean")
       {
 	     cFile << "        << \" " << attrS << "=\" << "
-               << "((m_" << attrS << " == 0)? \"true\" : \"false\")"
+               << "((m_" << attrS << " != 0)? \"true\" : \"false\")"
                << std::endl;
       }
       else if (typeS == "string" || typeS == "anyURI")
@@ -3329,7 +3329,7 @@ void CodeBuilder::writeClassimp(DOMElement* el)
       if (typeS == "boolean")
       {
 	     cFile << "        << \" " << attrS << "=\" << "
-               << "((m_" << attrS << " == 0)? \"\\\"true\\\"\" : \"\\\"false\\\"\")"
+               << "((m_" << attrS << " != 0)? \"\\\"true\\\"\" : \"\\\"false\\\"\")"
                << std::endl;
       }
       else if (typeS == "Particle_t")
