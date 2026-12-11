@@ -499,15 +499,12 @@ int main(int argC, char* argV[])
                int rep = (repS == "")? 1 : atoi(S(repS));
                if (rep != 0) {
                   XString conameS(contEl->getTagName());
+                  // no prompt: when the data come on stdin the answer
+                  // would be read from the data stream itself
                   std::cerr << "hddm-xml warning: top-level tag " << S(conameS)
                             << " found with zero size "
                             << "inside an event with size " << tsize
-                            << " continue? [y/n] ";
-                  std::string ans;
-                  std::cin >> ans;
-                  if (ans[0] != 'y' && ans[0] != 'Y') {
-                     exit(5);
-                  }
+                            << std::endl;
                }
             }
          }
