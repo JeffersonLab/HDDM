@@ -108,7 +108,9 @@ static bool parseParticleName(const std::string &s, int32_t &val)
    if (exact.empty()) {
       // every code that has a name (ParticleType returns
       // "UnknownParticle" for codes without one)
-      for (int32_t p = 0; p < 1024; ++p) {
+      // Particle_t has no fixed underlying type and its largest code is
+      // below 256: values outside 0..255 are not valid Particle_t values
+      for (int32_t p = 0; p < 256; ++p) {
          std::string name(ParticleType((Particle_t)p));
          if (p != 0 && name == "UnknownParticle")
             continue;
