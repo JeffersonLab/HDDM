@@ -528,7 +528,7 @@ void HDDMmaker::outputStream(DOMElement* thisEl, DOMElement* modelEl,
       {
          continue;
       }
-      else if (valueS == "" && typeS != "string")
+      else if (valueS == "" && typeS != "string" && typeS != "anyURI")
       {
          std::cerr
               << "xml-hddm: Inconsistency in input xml document" << std::endl
