@@ -380,10 +380,16 @@ int main(int argC, char* argV[])
                     << "xml-hddm: tag too long in input document" << std::endl;
                exit(1);
             }
+            else if (std::getline(*ifs,line))
+            {
+               text += line;
+            }
             else
             {
-               std::getline(*ifs,line);
-               text += line;
+               std::cerr
+                    << "xml-hddm: unexpected end of input document" << std::endl;
+               unlink(tmpFileStr.str().c_str());
+               exit(1);
             }
             end = text.find_first_of('>');
          }
@@ -400,7 +406,14 @@ int main(int argC, char* argV[])
             while (text.find(endTag) == XString::npos)
             {
                ofs << text << std::endl;
-               std::getline(*ifs,text);
+               if (! std::getline(*ifs,text))
+               {
+                  std::cerr
+                       << "xml-hddm: unexpected end of input document, "
+                       << "missing " << endTag << ">" << std::endl;
+                  unlink(tmpFileStr.str().c_str());
+                  exit(1);
+               }
             }
             XString::size_type close = text.find('>', text.find(endTag));
             ofs << text.substr(0,close+1) << std::endl;
