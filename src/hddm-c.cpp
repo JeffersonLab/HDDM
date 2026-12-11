@@ -1621,7 +1621,9 @@ void CodeBuilder::constructPackers()
                   << nameStr << ", hddm_" + classPrefix
                   << "_stringsize))"                            << std::endl
                   << "         XDRerror();"                     << std::endl;
-            cFile << "      FREE(this1->" << nameStr << ");"    << std::endl;
+            cFile << "      if (this1->" << nameStr << " != (string_t)"
+                  << "&hddm_" + classPrefix + "_nullTarget)"  << std::endl
+                  << "         FREE(this1->" << nameStr << ");" << std::endl;
          }
          else if (typeS == "anyURI")
          {
@@ -1629,7 +1631,9 @@ void CodeBuilder::constructPackers()
                   << nameStr << ", hddm_" + classPrefix
                   << "_stringsize))"                            << std::endl
                   << "          XDRerror();"                    << std::endl;
-            cFile << "      FREE(this1->" << nameStr << ");"    << std::endl;
+            cFile << "      if (this1->" << nameStr << " != (string_t)"
+                  << "&hddm_" + classPrefix + "_nullTarget)"  << std::endl
+                  << "         FREE(this1->" << nameStr << ");" << std::endl;
          }
          else
          {
