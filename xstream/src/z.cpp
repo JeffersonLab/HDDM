@@ -607,7 +607,10 @@ namespace z {
                     return;
                 }
             }
-            if (leftovers->buf[0] == 0) { // z blocks have prefixed blocksize
+            // a z stream starts with 0x78 (deflate, 32K window); any other
+            // leading byte is the first byte of a big-endian block size,
+            // which is nonzero for blocks of 16 MiB or more
+            if ((unsigned char)leftovers->buf[0] != 0x78) { // z blocks have prefixed blocksize
                 int *size = (int*)leftovers->buf;
                 block_size = ntohl(*size);
                 read -= 4;
