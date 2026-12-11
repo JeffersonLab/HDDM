@@ -514,7 +514,7 @@ namespace bz {
         while (!end && z_strm->avail_out > 0) {
             read_decompress();
         }
-        if (end && z_strm->avail_out > 0) {
+        if (end && z_strm->next_out == out.buf) {
             LOG("\tend of stream (EOF)");
             //signal the stream has reached it's end
             return eof;
@@ -523,7 +523,7 @@ namespace bz {
         //set streambuf pointers
         setg(out.buf, out.buf, z_strm->next_out);
 
-        return int(out.buf[0]);
+        return traits_type::to_int_type(out.buf[0]);
     }
     
     //read to buffer in place (apart from data already buffered)
