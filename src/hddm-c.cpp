@@ -2040,7 +2040,8 @@ void CodeBuilder::constructOpenFunc(DOMElement* el)
                                                                 << std::endl
          << "         exit(9);"                                 << std::endl
          << "      }"                                           << std::endl
-         << "      if (fgets(p,1000,fp->fd) == 0)"              << std::endl
+         << "      if (fgets(p,(int)(hddm_" + classPrefix + "_headersize - (p-head)),fp->fd) == 0)"
+                                                                << std::endl
          << "      {"                                           << std::endl
          << "         break;"                                   << std::endl
          << "      }"                                           << std::endl
