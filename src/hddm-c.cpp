@@ -1370,7 +1370,10 @@ void CodeBuilder::constructReadFunc(DOMElement* topEl)
          << "   else if ((int)size + 4 > fp->iobuffer_size)"    << std::endl
          << "   {"                                              << std::endl
          << "      xdr_destroy(fp->xdrs);"                      << std::endl
-         << "      char *newbuf = (char*)malloc(fp->iobuffer_size = (int)size + 4);"
+         << "      char *newbuf = (char*)malloc(fp->iobuffer_size =\n"
+                  "            (fp->iobuffer_size < 0x40000000 &&\n"
+                  "             2 * fp->iobuffer_size > (int)size + 4)?\n"
+                  "             2 * fp->iobuffer_size : (int)size + 4);"
                                                                 << std::endl
          << "      memcpy(newbuf,fp->iobuffer,4);"              << std::endl
          << "      free(fp->iobuffer);"                         << std::endl
@@ -1431,7 +1434,10 @@ void CodeBuilder::constructSkipFunc()
          << "      else if ((int)size + 4 > fp->iobuffer_size)" << std::endl
          << "      {"                                           << std::endl
          << "         xdr_destroy(fp->xdrs);"                   << std::endl
-         << "         char *newbuf = (char*)malloc(fp->iobuffer_size = (int)size + 4);"
+         << "         char *newbuf = (char*)malloc(fp->iobuffer_size =\n"
+                  "            (fp->iobuffer_size < 0x40000000 &&\n"
+                  "             2 * fp->iobuffer_size > (int)size + 4)?\n"
+                  "             2 * fp->iobuffer_size : (int)size + 4);"
                                                                 << std::endl
          << "         memcpy(newbuf,fp->iobuffer,4);"           << std::endl
          << "         free(fp->iobuffer);"                      << std::endl
