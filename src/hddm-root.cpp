@@ -315,7 +315,8 @@ class string_attribute_t : public attribute_t {
 
    string_attribute_t &operator=(const string_attribute_t &src) {
       fName = src.fName;
-      strncpy(value, src.value, 80);
+      strncpy(value, src.value, 79);
+      value[79] = 0;
       return *this;
    }
 
@@ -323,7 +324,8 @@ class string_attribute_t : public attribute_t {
       strncpy(value, "", 80);
    }
    virtual void set(char *val) {
-      strncpy(value, val, 80);
+      strncpy(value, val, 79);
+      value[79] = 0;
    }
    virtual void *address() {
       return &value;
@@ -334,7 +336,8 @@ class string_attribute_t : public attribute_t {
    virtual int read(ixstream *ifx) {
       std::string val;
       *ifx >> val;
-      strncpy(value, val.c_str(), 80);
+      strncpy(value, val.c_str(), 79);
+      value[79] = 0;
       return (val.size() + 7) / 4 * 4;
    }
 
@@ -349,7 +352,8 @@ class anyURI_attribute_t : public attribute_t {
 
    anyURI_attribute_t &operator=(const anyURI_attribute_t &src) {
       fName = src.fName;
-      strncpy(value, src.value, 80);
+      strncpy(value, src.value, 79);
+      value[79] = 0;
       return *this;
    }
 
@@ -357,7 +361,8 @@ class anyURI_attribute_t : public attribute_t {
       strncpy(value, "", 80);
    }
    virtual void set(char *val) {
-      strncpy(value, val, 80);
+      strncpy(value, val, 79);
+      value[79] = 0;
    }
    virtual void *address() {
       return &value;
@@ -368,7 +373,8 @@ class anyURI_attribute_t : public attribute_t {
    virtual int read(ixstream *ifx) {
       std::string val;
       *ifx >> val;
-      strncpy(value, val.c_str(), 80);
+      strncpy(value, val.c_str(), 79);
+      value[79] = 0;
       return (val.size() + 7) / 4 * 4;
    }
 
