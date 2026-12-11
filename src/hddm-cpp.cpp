@@ -3411,7 +3411,8 @@ void CodeBuilder::writeClassimp(DOMElement* el)
          << " != HDDM::s_hdf5_datatype.end())" << std::endl
          << "         return HDDM::s_hdf5_datatype[tname];" << std::endl
          << "   }" << std::endl
-         << "   hid_t tid = H5Tcreate(H5T_COMPOUND, sizeof(*this));"
+         << "   hid_t tid = H5Tcreate(H5T_COMPOUND, "
+         << ((tagS == "HDDM")? "sizeof(hdf5_record_t));" : "sizeof(*this));")
          << std::endl
          << "   hid_t vl_string_tid = H5Tcopy(H5T_C_S1);" << std::endl
          << "   H5Tset_size(vl_string_tid, H5T_VARIABLE);" << std::endl;
