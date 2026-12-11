@@ -639,7 +639,10 @@ void XMLmaker::constructXML(xstream::xdr::istream *ifx,
             int32_t value;
             *ifx >> value;
             size -= 4;
-            attrStr << " " << nameS << "=\"" << ParticleType((Particle_t)value) << "(" << value << ")" << "\"";
+            // Particle_t values outside 0..255 are not valid enum values
+            const char *pname = (value >= 0 && value < 256)?
+                                ParticleType((Particle_t)value) : "UnknownParticle";
+            attrStr << " " << nameS << "=\"" << pname << "(" << value << ")" << "\"";
          }
          else if (typeS == "string" || typeS == "anyURI")
          {
