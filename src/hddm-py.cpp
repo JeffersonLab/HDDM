@@ -2898,7 +2898,7 @@ void CodeBuilder::writeClassdef(DOMElement* el)
                    "(_" << tagS.simpleType() << 
                    " *self, PyObject *value, void *closure)\n"
                    "{\n"
-                   "   long var = PyInt_AsLong(value);\n"
+                   "   long long var = PyLong_AsLongLong(value);\n"
                    "   if (var == -1 && PyErr_Occurred()) {\n"
                    "      return -1;\n"
                    "   }\n"
