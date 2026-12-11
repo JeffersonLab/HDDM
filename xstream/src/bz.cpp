@@ -645,6 +645,12 @@ namespace bz {
             if (leftovers->buf[0] == 0) { // bz2 blocks have prefixed blocksize
                 int *size = (int*)leftovers->buf;
                 block_size = ntohl(*size);
+                if ((size_t)block_size + 4 > in.size) {
+                    // a block longer than the input buffer (writers grow their
+                    // output buffer for large records): grow to hold it plus
+                    // the 4 look-ahead bytes appended below
+                    in.resize((size_t)block_size + 4);
+                }
                 read -= 4;
                 if (reinit_decompressor && read > 0) {
                     std::memcpy(in.buf, leftovers->buf + 4, read);
