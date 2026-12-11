@@ -79,6 +79,8 @@
 #include <iostream>
 #include <fstream>
 #include <sstream>
+#include <iomanip>
+#include <limits>
 
 #include "particleType.h"
 
@@ -588,14 +590,18 @@ void XMLmaker::constructXML(xstream::xdr::istream *ifx,
             float value;
             *ifx >> value;
             size -= 4;
-            attrStr << " " << nameS << "=\"" << value << "\"";
+            attrStr << " " << nameS << "=\""
+                    << std::setprecision(std::numeric_limits<float>::max_digits10)
+                    << value << "\"";
          }
          else if (typeS == "double")
          {
             double value;
             *ifx >> value;
             size -= 8;
-            attrStr << " " << nameS << "=\"" << value << "\"";
+            attrStr << " " << nameS << "=\""
+                    << std::setprecision(std::numeric_limits<double>::max_digits10)
+                    << value << "\"";
          }
          else if (typeS == "boolean")
          {
