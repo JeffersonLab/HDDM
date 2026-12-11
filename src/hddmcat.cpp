@@ -40,6 +40,21 @@ void usage()
         << endl;
 }
 
+// A stream that starts with a stream modifier record (size word 1) is
+// compressed and/or carries crc32 words; the bytes of the next file would be
+// read in that mode and lost, so such a file can only be the last one.
+void check_plain_stream(const char *buf, std::streamsize count,
+                        const string &fname)
+{
+   if (count >= 4 && buf[0] == 0 && buf[1] == 0 && buf[2] == 0 && buf[3] == 1)
+   {
+      cerr << "hddmcat: " << fname << " is compressed or has integrity"
+           << " checks; hddmcat can only join such a file as the last"
+           << " input. Convert it to a plain stream first." << endl;
+      exit(2);
+   }
+}
+
 int main(int argC, char* argV[])
 {
    string xFilename;
@@ -122,8 +137,12 @@ int main(int argC, char* argV[])
    const int bufferSize = 65536;
    char buffer[bufferSize];
    std::streamsize count;
+   bool first_block = true;
    while ((count = (ifs->read(buffer,bufferSize), ifs->gcount())))
    {
+      if (first_block && argInd < argC)
+         check_plain_stream(buffer,count,hddmFile);
+      first_block = false;
       cout.write(buffer,count);
    }
    if (ifs != &cin)
@@ -182,8 +201,12 @@ int main(int argC, char* argV[])
          }
       }
 
+      first_block = true;
       while ((count = (ifs->read(buffer,bufferSize), ifs->gcount())))
       {
+         if (first_block && argInd < argC)
+            check_plain_stream(buffer,count,hddmFile);
+         first_block = false;
          cout.write(buffer,count);
       }
       delete ifs;
