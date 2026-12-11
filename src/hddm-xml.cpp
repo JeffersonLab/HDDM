@@ -360,7 +360,12 @@ int main(int argC, char* argV[])
       int contLength = (int)contList->getLength();
       int tsize;
       ifs->read(event_buffer,4);
-      if (ifs->eof()) {
+      if (ifs->gcount() == 0) {
+         break;
+      }
+      else if (ifs->gcount() != 4) {
+         std::cerr << "hddm-xml error: input stream ends inside a record"
+                      " header, the last record is incomplete." << std::endl;
          break;
       }
       isbuf->reset();
@@ -446,6 +451,12 @@ int main(int argC, char* argV[])
          event_buffer = new_buffer;
       }
       ifs->read(event_buffer+4,tsize);
+      if (ifs->gcount() != tsize) {
+         std::cerr << "hddm-xml error: input stream ends inside a record"
+                      " (" << ifs->gcount() << " of " << tsize
+                   << " bytes), the last record is incomplete." << std::endl;
+         break;
+      }
       --reqcount;
 
       if (integrity_check_mode == 1) {
