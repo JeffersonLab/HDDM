@@ -152,7 +152,12 @@ static bool parseParticleType(std::string s, int32_t &val)
    {
       std::string name = s.substr(0, open);
       int32_t named;
-      if (!parseParticleName(name, named) || named != val) {
+      if (!parseParticleName(name, named)) {
+         // "K*(892)" or "f0(1500)": an unknown name whose parentheses
+         // hold a mass, not a code written by hddm-xml
+         return false;
+      }
+      if (named != val) {
          static std::set<std::string> warned;
          if (warned.insert(s).second)
             std::cerr << "xml-hddm: warning: particle type \"" << s
