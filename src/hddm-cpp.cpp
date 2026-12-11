@@ -1261,6 +1261,21 @@ int main(int argC, char* argV[])
    "std::atomic<int> threads::next_unique_ID(0);\n"
    "thread_local int threads::ID(0);\n"
    "\n"
+   "static inline std::string xml_escape(const std::string &s)\n"
+   "{\n"
+   "   std::string r;\n"
+   "   for (size_t i=0; i < s.size(); ++i) {\n"
+   "      switch (s[i]) {\n"
+   "         case '&': r += \"&amp;\"; break;\n"
+   "         case '<': r += \"&lt;\"; break;\n"
+   "         case '>': r += \"&gt;\"; break;\n"
+   "         case '\"': r += \"&quot;\"; break;\n"
+   "         default: r += s[i];\n"
+   "      }\n"
+   "   }\n"
+   "   return r;\n"
+   "}\n"
+   "\n"
    "static int tags_match(const std::string &a, const std::string &b)\n"
    "{\n"
    "   if (a == b) {\n"
@@ -3343,8 +3358,10 @@ void CodeBuilder::writeClassimp(DOMElement* el)
       else
       {
 	     cFile << "        << \" " << attrS << "=\" << "
-               << "\"\\\"\" << get" << attrS.simpleType() 
-               << "() << \"\\\"\"" << std::endl;
+               << "\"\\\"\" << "
+               << ((typeS == "string" || typeS == "anyURI")? "xml_escape(" : "(")
+               << "get" << attrS.simpleType()
+               << "()) << \"\\\"\"" << std::endl;
       }
    }
    if (children[tagS].size() > 0)
