@@ -345,6 +345,13 @@ int main(int argC, char* argV[])
    xstream::xdr::istream *ifx = new xstream::xdr::istream(isbuf);
    int integrity_check_mode = 0;
    int compression_mode = 0;
+   // like the generated c++ istream: a decompressing streambuf always wraps
+   // the file's own streambuf, and one leftovers buffer is kept for the run
+   std::streambuf *file_sb = ifs->rdbuf();
+   std::streambuf *cmp_sb = 0;
+   int *leftovers = new int[100];
+   int sizeof_leftovers = sizeof(int[100]);
+   leftovers[0] = 0;
    while (reqcount && ifs->good())
    {
       DOMNodeList* contList = rootEl->getChildNodes();
@@ -374,52 +381,30 @@ int main(int argC, char* argV[])
          *ifx >> format >> flags;
          int compression_flags = flags & 0xf0;
          int integrity_flags = flags & 0x0f;
-         std::streambuf *fin_sb = 0;
-         xstream::z::istreambuf *zin_sb = 0;
-         xstream::bz::istreambuf *bzin_sb = 0;
-         int *leftovers = new int[100];
-         int sizeof_leftovers = sizeof(int[100]);
-         leftovers[0] = 0;
-         if (compression_flags == compression_mode) {
-            fin_sb = ifs->rdbuf();
-         }
-         else if (size == 8 && format == 0 && compression_flags == 0x10) {
-            if (compression_mode == 0x20) {
-               bzin_sb = (xstream::bz::istreambuf*)ifs->rdbuf();
+         if (compression_flags != compression_mode) {
+            if (cmp_sb != 0) {
+               ifs->rdbuf(file_sb);
+               delete cmp_sb;
+               cmp_sb = 0;
+               if (compression_flags == 0 && leftovers[0] > 0) {
+                  // the decompressor read the first bytes after its last
+                  // block into leftovers; plain records start there
+                  file_sb->pubseekoff(-leftovers[0], std::ios_base::cur,
+                                      std::ios_base::in);
+                  leftovers[0] = 0;
+               }
             }
+            if (size == 8 && format == 0 && compression_flags == 0x10) {
+               cmp_sb = new xstream::z::istreambuf(file_sb,
+                                                   leftovers, sizeof_leftovers);
+            }
+            else if (size == 8 && format == 0 && compression_flags == 0x20) {
+               cmp_sb = new xstream::bz::istreambuf(file_sb,
+                                                    leftovers, sizeof_leftovers);
+            }
+            if (cmp_sb != 0)
+               ifs->rdbuf(cmp_sb);
             compression_mode = compression_flags;
-            zin_sb = new xstream::z::istreambuf(ifs->rdbuf(),
-                                                leftovers, sizeof_leftovers);
-            ifs->rdbuf(zin_sb);
-            if (bzin_sb != 0)
-               delete bzin_sb;
-         }
-         else if (size == 8 && format == 0 && compression_flags == 0x20) {
-            if (compression_mode == 0x10) {
-               zin_sb = (xstream::z::istreambuf*)ifs->rdbuf();
-            }
-            compression_mode = compression_flags;
-            bzin_sb = new xstream::bz::istreambuf(ifs->rdbuf(),
-                                                  leftovers, sizeof_leftovers);
-            ifs->rdbuf(bzin_sb);
-            if (zin_sb != 0)
-               delete zin_sb;
-         }
-         else {
-            if (compression_mode == 0x20) {
-               bzin_sb = (xstream::bz::istreambuf*)ifs->rdbuf();
-               fin_sb = bzin_sb->get_streambuf();
-            }
-            else if (compression_mode == 0x10) {
-               zin_sb = (xstream::z::istreambuf*)ifs->rdbuf();
-               fin_sb = zin_sb->get_streambuf();
-            }
-            compression_mode = compression_flags;
-            ifs->rdbuf(fin_sb);
-            if (zin_sb != 0)
-               delete zin_sb;
-            if (bzin_sb != 0)
-               delete bzin_sb;
          }
          if (size == 8 && format == 0 && integrity_flags == 0x0) {
             integrity_check_mode = 0;
