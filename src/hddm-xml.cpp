@@ -486,6 +486,13 @@ int main(int argC, char* argV[])
             DOMElement* contEl = (DOMElement*) cont;
             int size;
             *ifx >> size;
+            if (size > tsize) {
+               XString cnameS(contEl->getTagName());
+               std::cerr << "hddm-xml : size " << size << " of top-level tag "
+                         << S(cnameS) << " exceeds the record size " << tsize
+                         << ", cannot continue." << std::endl;
+               exit(5);
+            }
 #ifdef VERBOSE_HDDM_LOGGING
             XString cnameS(contEl->getTagName());
             std::cerr << "hddm-xml : top-level tag " << S(cnameS)
@@ -553,6 +560,12 @@ void XMLmaker::constructXML(xstream::xdr::istream *ifx,
    {
       *ifx >> rep;
       size -= 4;
+      if (rep < 0 || rep > size) {
+         std::cerr << "hddm-xml : repeat count " << rep << " of tag "
+                   << S(tagS) << " does not fit in its size " << size
+                   << ", cannot continue." << std::endl;
+         exit(5);
+      }
    }
 
    int r;
@@ -623,6 +636,12 @@ void XMLmaker::constructXML(xstream::xdr::istream *ifx,
             *ifx >> value;
             int strsize = (int)value.size();
             size -= strsize + 4 + ((strsize % 4)? 4-(strsize % 4) : 0);
+            if (size < 0) {
+               std::cerr << "hddm-xml : string attribute " << S(nameS)
+                         << " of tag " << S(tagS) << " overruns its size,"
+                         << " cannot continue." << std::endl;
+               exit(5);
+            }
             attrStr << " " << nameS << "=\"" << value << "\"";
          }
          else if (nameS == "minOccurs" || nameS == "maxOccurs")
@@ -657,6 +676,14 @@ void XMLmaker::constructXML(xstream::xdr::istream *ifx,
             int csize;
             *ifx >> csize;
             size -= 4;
+            if (csize > size) {
+               XString cnameS(contEl->getTagName());
+               std::cerr << "hddm-xml : size " << csize << " of tag "
+                         << S(cnameS) << " exceeds the remaining size " << size
+                         << " of its parent " << S(tagS)
+                         << ", cannot continue." << std::endl;
+               exit(5);
+            }
 #ifdef VERBOSE_HDDM_LOGGING
             XString cnameS(contEl->getTagName());
             std::cerr << "hddm-xml : tag " << S(cnameS)
