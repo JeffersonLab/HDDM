@@ -682,7 +682,7 @@ XtString XtString::plural()
    {
       p.replace(len-1,1,"ses");
    }
-   else if (len > 1)
+   else
    {
       p += "s";
    }
