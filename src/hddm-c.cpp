@@ -1936,9 +1936,7 @@ void CodeBuilder::writeMatcher()
          << "         b = strchr(b+1,'\\n');"                   << std::endl
          << "         while (getTag(b,btag) > blevel)"          << std::endl
          << "         {"                                        << std::endl
-         << "            this1->popList[this1->popListLength++] = matches(b,c);"
-                                                                << std::endl
-         << "            if (this1->popListLength > "
+         << "            if (this1->popListLength >= "
          << MAX_POPLIST_LENGTH << ")"                           << std::endl
          << "            {"                                     << std::endl
          << "               fprintf(stderr,"
@@ -1947,6 +1945,8 @@ void CodeBuilder::writeMatcher()
          << "\"Increase MAX_POPLIST_LENGTH and recompile.\\n\");" << std::endl
          << "               exit(9);"                           << std::endl
          << "            }"                                     << std::endl
+         << "            this1->popList[this1->popListLength++] = matches(b,c);"
+                                                                << std::endl
          << "            b = getEndTag(b,btag);"                << std::endl
          << "            b = strchr(b+1,'\\n');"                << std::endl
          << "         }"                                        << std::endl
