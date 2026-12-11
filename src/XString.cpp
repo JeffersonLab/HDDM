@@ -58,7 +58,7 @@ XString::~XString()
         iter != fStringCollection.end();
         ++iter)
    {
-      delete [] *iter;
+      ::operator delete(*iter);   // transcode allocates with the default xerces MemoryManagerImpl, which uses ::operator new; XMLString::release cannot be used here because some XStrings outlive XMLPlatformUtils::Terminate
    }
 }
 
