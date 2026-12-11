@@ -398,6 +398,7 @@ class constant_attribute_t : public attribute_t {
    void set(const char *str) {
       if (value)
 	delete [] value;
+      value = 0;
       if (!str)
 	return;
       int size = (strlen(str) + 7) / 4 * 4;
@@ -415,7 +416,7 @@ class constant_attribute_t : public attribute_t {
       return value;
    }
    virtual std::string toString() {
-      return std::string(value);
+      return std::string(value? value : "");
    }
    virtual int read(ixstream *ifx) {
       return 0;
