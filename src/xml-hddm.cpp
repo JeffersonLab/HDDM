@@ -345,17 +345,6 @@ int main(int argC, char* argV[])
 
       XString text(line);
 
-      std::ofstream ofs(tmpFileStr.str().c_str());
-      if (! ofs.is_open())
-      {
-         std::cerr
-              << "xml-hddm: Error opening temp file "
-              << tmpFileStr.str() << std::endl;
-         exit(2);
-      }
-      ofs << xmlHeader << std::endl;
-      ofs << docHeader << std::endl;
-
       while (text.size())
       {
          XString::size_type start = text.find_first_of("<");
@@ -367,6 +356,16 @@ int main(int argC, char* argV[])
          {
             break;
          }
+         std::ofstream ofs(tmpFileStr.str().c_str());
+         if (! ofs.is_open())
+         {
+            std::cerr
+                 << "xml-hddm: Error opening temp file "
+                 << tmpFileStr.str() << std::endl;
+            exit(2);
+         }
+         ofs << xmlHeader << std::endl;
+         ofs << docHeader << std::endl;
          XString::size_type end = text.find_first_of('>');
          while (end == XString::npos)
          {
@@ -398,7 +397,9 @@ int main(int argC, char* argV[])
                ofs << text << std::endl;
                std::getline(*ifs,text);
             }
-            ofs << text << std::endl;
+            XString::size_type close = text.find('>', text.find(endTag));
+            ofs << text.substr(0,close+1) << std::endl;
+            text.erase(0,close+1);
          }
          ofs << "</HDDM>" << std::endl;
          ofs.close();
