@@ -750,7 +750,7 @@ int main(int argC, char* argV[])
    "   {}\n"
    "   HDDM_Element(const HDDM_Element &src)\n"
    "    : m_parent(src.m_parent),\n"
-   "      m_host(src.m_host),\n"
+   "      m_host(0),\n"
    "      m_owner(0)\n"
    "   {}\n"
    "   HDDM_Element *m_parent;\n"
@@ -2237,6 +2237,8 @@ void CodeBuilder::writeClassdef(DOMElement* el)
          << " public:" << std::endl;
    if (tagS == "HDDM") {
       hFile << "   HDDM();" << std::endl;
+      hFile << "   HDDM(const HDDM &src) = delete;" << std::endl;
+      hFile << "   HDDM &operator=(const HDDM &src) = delete;" << std::endl;
    }
    hFile << "   ~" << tagS.simpleType() << "();" << std::endl;
    hFile << "   void clear();" << std::endl;
