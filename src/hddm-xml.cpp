@@ -377,6 +377,12 @@ int main(int argC, char* argV[])
          int size, format, flags;
          ifs->read(event_buffer+4,4);
          *ifx >> size;
+         if (size != 8) {
+            std::cerr << "hddm-xml error: unrecognized stream modifier"
+                         " encountered, this stream is no longer readable."
+                      << std::endl;
+            break;
+         }
          ifs->read(event_buffer+8,size);
          *ifx >> format >> flags;
          int compression_flags = flags & 0xf0;
@@ -419,6 +425,12 @@ int main(int argC, char* argV[])
             break;
          }
          continue;
+      }
+      else if (tsize > INT_MAX - 1000) {
+         std::cerr << "hddm-xml error: record size " << tsize
+                   << " is not valid, this stream is no longer readable."
+                   << std::endl;
+         break;
       }
       else if (tsize+4 > event_buffer_size) {
          delete ifx;
