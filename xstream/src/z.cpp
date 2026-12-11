@@ -292,6 +292,8 @@ namespace z {
 
         if (z_strm->avail_in + z_strm->total_in == 0)
            return 0;
+        if (z_strm->avail_in == 0 && f == no_sync)
+           return 0; // nothing to compress: deflate would report Z_BUF_ERROR
 
         bool redo = false;
         bool reinit_deflator = false;
