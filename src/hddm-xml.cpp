@@ -213,7 +213,7 @@ int main(int argC, char* argV[])
       }
       else if (strcmp(argV[argInd],"-n") == 0)
       {
-         if (!sscanf(argV[++argInd],"%d",&reqcount))
+         if (argInd + 1 >= argC || !sscanf(argV[++argInd],"%d",&reqcount))
          {
             usage();
             return 1;
