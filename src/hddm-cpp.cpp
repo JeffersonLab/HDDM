@@ -1781,7 +1781,7 @@ int main(int argC, char* argV[])
    "   MY_SETUP\n"
    "   streamposition pos;\n"
    "   pos.block_start = MY(last_start);\n"
-   "   pos.block_start = MY(last_offset);\n"
+   "   pos.block_offset = MY(last_offset);\n"
    "   pos.block_status = MY(status_bits);\n"
    "   return pos;\n"
    "}\n"
