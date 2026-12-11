@@ -666,7 +666,7 @@ XtString XtString::plural()
    {
       p.replace(len-3,3,"ta");
    }
-   else if (len > 1 && p.substr(len-3,3) == "ies")
+   else if (len > 2 && p.substr(len-3,3) == "ies")
    {
       p.replace(len-3,3,"iesList");
    }
