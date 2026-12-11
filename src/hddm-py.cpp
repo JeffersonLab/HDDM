@@ -3042,6 +3042,12 @@ void CodeBuilder::writeClassdef(DOMElement* el)
                 " element\");\n"
                 "      return NULL;\n"
                 "   }\n"
+                "   int len = me->elem->get" << cnameS.plural().simpleType() << "().size();\n"
+                "   if (index < -len || index >= len) {\n"
+                "      PyErr_Format(PyExc_IndexError, \"" << cnameS << " index %d out of range"
+                " (list holds %d)\", index, len);\n"
+                "      return NULL;\n"
+                "   }\n"
                 "   PyObject *obj = _" << cnameS.simpleType() <<
                 "_new(&_" << cnameS.simpleType() << "_type, 0, 0);\n"
                 "   ((_" << cnameS.simpleType() << 
