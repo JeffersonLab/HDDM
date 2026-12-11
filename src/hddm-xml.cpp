@@ -656,7 +656,20 @@ void XMLmaker::constructXML(xstream::xdr::istream *ifx,
                          << " cannot continue." << std::endl;
                exit(5);
             }
-            attrStr << " " << nameS << "=\"" << value << "\"";
+            attrStr << " " << nameS << "=\"";
+            for (char ch : value) {
+               switch (ch) {
+                  case '&':  attrStr << "&amp;";  break;
+                  case '<':  attrStr << "&lt;";   break;
+                  case '>':  attrStr << "&gt;";   break;
+                  case '"':  attrStr << "&quot;"; break;
+                  case '\n': attrStr << "&#10;";  break;
+                  case '\r': attrStr << "&#13;";  break;
+                  case '\t': attrStr << "&#9;";   break;
+                  default:   attrStr << ch;
+               }
+            }
+            attrStr << "\"";
          }
          else if (nameS == "minOccurs" || nameS == "maxOccurs")
          {
