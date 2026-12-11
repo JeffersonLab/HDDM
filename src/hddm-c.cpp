@@ -1826,21 +1826,16 @@ void CodeBuilder::writeMatcher()
                                                                 << std::endl
          << "static char* getEndTag(char* d, char* tag)"        << std::endl
          << "{"                                                 << std::endl
-         << "   char line[500];"                                << std::endl
          << "   char endTag[512];"                              << std::endl
-         << "   strncpy_s(line,500,d,499);"                     << std::endl
-         << "   line[499] = 0;"                                 << std::endl
-         << "   //size_t nleft = 499;"                          << std::endl
-         << "   char *ptr = 0;"                                 << std::endl
-         << "   if (strstr(strtok_s(line,"
-         << "\"\\n\",&ptr),\"/>\") == 0)"                       << std::endl
-         << "   {"                                              << std::endl
-         << "      snprintf(endTag,500,\"</%s>\",tag);"         << std::endl
-         << "   }"                                              << std::endl
-         << "   else"                                           << std::endl
-         << "   {"                                              << std::endl
-         << "      strncpy_s(endTag,500,\"/>\",3);"             << std::endl
-         << "   }"                                              << std::endl
+         << "   char* first = d + strspn(d,\"\\n\");"             << std::endl
+         << "   char* eol = strchr(first,'\\n');"                << std::endl
+         << "   char* self;"                                    << std::endl
+         << "   if (eol) *eol = 0;"                             << std::endl
+         << "   self = strstr(first,\"/>\");"                   << std::endl
+         << "   if (eol) *eol = '\\n';"                          << std::endl
+         << "   if (self)"                                      << std::endl
+         << "      return self;"                                << std::endl
+         << "   snprintf(endTag,512,\"</%s>\",tag);"            << std::endl
          << "   return strstr(d,endTag);"                       << std::endl
          << "}"                                                 << std::endl
                                                                 << std::endl
