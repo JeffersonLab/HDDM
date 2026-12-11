@@ -118,6 +118,11 @@ static bool parseParticleName(const std::string &s, int32_t &val)
          nocase.emplace(lowercase(name), p);
       }
    }
+   // the names of the Particle_t type in the hddm xml schema
+   // (schemas/hddm-schema.xsl) that differ from ParticleType()
+   static const std::map<std::string, int32_t> schema = {
+      {"unknown", UnknownParticle}, {"gamma", Gamma}, {"mu+", MuonPlus},
+      {"mu-", MuonMinus}, {"kL", KLong}, {"kS", KShort}};
    auto it = exact.find(s);
    if (it != exact.end()) {
       val = it->second;
@@ -126,6 +131,11 @@ static bool parseParticleName(const std::string &s, int32_t &val)
    it = nocase.find(lowercase(s));
    if (it != nocase.end()) {
       val = it->second;
+      return true;
+   }
+   auto is = schema.find(s);
+   if (is != schema.end()) {
+      val = is->second;
       return true;
    }
    return false;
