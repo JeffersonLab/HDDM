@@ -2829,6 +2829,10 @@ void CodeBuilder::writeClassdef(DOMElement* el)
                    "   if (var == -1 && PyErr_Occurred()) {\n"
                    "      return -1;\n"
                    "   }\n"
+                   "   if (var < INT_MIN || var > INT_MAX) {\n"
+                   "      PyErr_SetString(PyExc_OverflowError, \"value out of range for an int attribute\");\n"
+                   "      return -1;\n"
+                   "   }\n"
                    "   self->elem->" << setS << "(var);\n"
                    "   return 0;\n"
                    "}\n\n";
