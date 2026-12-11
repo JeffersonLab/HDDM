@@ -52,6 +52,19 @@
 namespace xstream {
 namespace bz {
 
+    // Largest compressed block accepted from the prefixed block size. A
+    // block holds one record or a few, so this is far above any real one.
+    // It is also below 0x42000000, so a size prefix never starts with the
+    // 'B' of a bz2 stream that has no prefix.
+    static const int max_block_size = 256 * 1024 * 1024;
+
+    // The four bytes where a block size was expected are not one.
+    [[noreturn]] static void bad_block_size(istreambuf *sb, int size) {
+        std::string what = "invalid compressed block size " + std::to_string(size);
+        fprintf(stderr, "%s\n", what.c_str());
+        throw decompress_error(sb, what);
+    }
+
 // define a set of compressed stream headers that can be used
 // to remove arbitrary bit-alignment offsets in an input stream
 
@@ -645,9 +658,19 @@ namespace bz {
                     return;
                 }
             }
-            if (leftovers->buf[0] == 0) { // bz2 blocks have prefixed blocksize
+            // a bz2 stream starts with 'B' (0x42, "BZh"); any other leading
+            // byte is the first byte of a big-endian block size, which is
+            // nonzero for blocks of 16 MiB or more
+            if (leftovers->buf[0] != 'B') { // bz2 blocks have prefixed blocksize
                 int *size = (int*)leftovers->buf;
-                block_size = ntohl(*size);
+                int new_size = ntohl(*size);
+                if (new_size <= 0 || new_size > max_block_size) {
+                    // not a block size: damaged input, or the end of a
+                    // stream followed by something else
+                    MUTEX_ESCAPE
+                    bad_block_size(this, new_size);
+                }
+                block_size = new_size;
                 if ((size_t)block_size + 4 > in.size) {
                     // a block longer than the input buffer (writers grow their
                     // output buffer for large records): grow to hold it plus
