@@ -74,9 +74,10 @@ typedef xstream::xdr::istream ixstream;
 
 class attribute_t {
  protected:
-   attribute_t() : fName(""), fType("") {}
-   attribute_t(XString name) : fName(name), fType("") {}
-   attribute_t(XString name, XString type) : fName(name), fType(type) {}
+   attribute_t() : fName(""), fType(""), fWarned(false) {}
+   attribute_t(XString name) : fName(name), fType(""), fWarned(false) {}
+   attribute_t(XString name, XString type)
+    : fName(name), fType(type), fWarned(false) {}
    virtual ~attribute_t() {}
 
  public:
@@ -87,6 +88,20 @@ class attribute_t {
    virtual XString get_name() { return fName; }
    virtual XString get_type() { return fType; }
 
+ protected:
+   // copy a string value into an 80-character buffer, and warn the first
+   // time that this attribute has a value that is cut
+   void copy_cut(char *dst, const char *src) {
+      strncpy(dst, src, 79);
+      dst[79] = 0;
+      if (strlen(src) > 79 && !fWarned) {
+         fWarned = true;
+         std::cerr << "hddm-root warning: a value of attribute \"" << fName
+                   << "\" is longer than 79 characters and is cut to 79"
+                   << " characters in the root tree" << std::endl;
+      }
+   }
+
  private:
    attribute_t(const attribute_t &src);
    attribute_t &operator=(const attribute_t &src);
@@ -94,6 +109,7 @@ class attribute_t {
  protected:
    XString fName;
    XString fType;
+   bool fWarned;
 };
 
 class int_attribute_t : public attribute_t {
@@ -324,8 +340,7 @@ class string_attribute_t : public attribute_t {
       strncpy(value, "", 80);
    }
    virtual void set(char *val) {
-      strncpy(value, val, 79);
-      value[79] = 0;
+      copy_cut(value, val);
    }
    virtual void *address() {
       return &value;
@@ -336,8 +351,7 @@ class string_attribute_t : public attribute_t {
    virtual int read(ixstream *ifx) {
       std::string val;
       *ifx >> val;
-      strncpy(value, val.c_str(), 79);
-      value[79] = 0;
+      copy_cut(value, val.c_str());
       return (val.size() + 7) / 4 * 4;
    }
 
@@ -361,8 +375,7 @@ class anyURI_attribute_t : public attribute_t {
       strncpy(value, "", 80);
    }
    virtual void set(char *val) {
-      strncpy(value, val, 79);
-      value[79] = 0;
+      copy_cut(value, val);
    }
    virtual void *address() {
       return &value;
@@ -373,8 +386,7 @@ class anyURI_attribute_t : public attribute_t {
    virtual int read(ixstream *ifx) {
       std::string val;
       *ifx >> val;
-      strncpy(value, val.c_str(), 79);
-      value[79] = 0;
+      copy_cut(value, val.c_str());
       return (val.size() + 7) / 4 * 4;
    }
 
