@@ -170,6 +170,22 @@ static bool parseParticleType(std::string s, int32_t &val)
    return false;
 }
 
+// true if the whole value was read as a number of the requested type
+static bool parsedAll(std::stringstream &valueStr)
+{
+   return !valueStr.fail() && (valueStr >> std::ws).eof();
+}
+
+static void badValue(const XString &tag, const XString &attr,
+                     const XString &value, const XString &type)
+{
+   std::cerr
+        << "xml-hddm: Inconsistency in input xml document" << std::endl
+        << "tag " << tag << ", attribute " << attr << ": \"" << value
+        << "\" is not a valid " << type << std::endl;
+   exit(1);
+}
+
 class HDDMmaker
 {
  public:
@@ -560,17 +576,21 @@ void HDDMmaker::outputStream(DOMElement* thisEl, DOMElement* modelEl,
       {
          int32_t val;
          valueStr >> val;
+         if (!parsedAll(valueStr))
+            badValue(thisS, attrS, valueS, typeS);
          ofx << val;
       }
       if (typeS == "long")
       {
          int64_t val;
          valueStr >> val;
+         if (!parsedAll(valueStr))
+            badValue(thisS, attrS, valueS, typeS);
          ofx << val;
       }
       else if (typeS == "float")
       {
-         float val;
+         float val = 0;
          if (valueS == "nan") {
             val = NAN;
          }
@@ -585,6 +605,8 @@ void HDDMmaker::outputStream(DOMElement* thisEl, DOMElement* modelEl,
          }
          else {
             valueStr >> val;
+            if (!parsedAll(valueStr))
+               badValue(thisS, attrS, valueS, typeS);
          }
          ofx << val;
       }
@@ -605,13 +627,21 @@ void HDDMmaker::outputStream(DOMElement* thisEl, DOMElement* modelEl,
          }
          else {
             valueStr >> val;
+            if (!parsedAll(valueStr))
+               badValue(thisS, attrS, valueS, typeS);
          }
          ofx << val;
       }
       else if (typeS == "boolean")
       {
+         // xs:boolean: true, false, 1 or 0
          int val;
-         valueStr >> val;
+         if (valueS == "true" || valueS == "1")
+            val = 1;
+         else if (valueS == "false" || valueS == "0")
+            val = 0;
+         else
+            badValue(thisS, attrS, valueS, typeS);
          ofx << val;
       }
       else if (typeS == "Particle_t")
