@@ -123,18 +123,20 @@ namespace digest{
     std::streamsize block_stream::xsputn(const char *b, std::streamsize n)
     {
         LOG("digest::block_stream::xsputn " << n);
-        if (taken() > 0) {
-            sync();
+        // copy through the internal buffer; sync() digests whole chunks
+        // from buf.buf and moves the remainder to its start
+        std::streamsize done = 0;
+        while (done < n) {
+            std::streamsize room = epptr() - pptr();
+            if (room == 0) {
+                sync();
+                room = epptr() - pptr();
+            }
+            const std::streamsize k = std::min(room, n - done);
+            std::copy(b + done, b + done + k, pptr());
+            pbump((int)k);
+            done += k;
         }
-        const std::streamsize t = taken();
-        const std::streamsize r = chunk_size - t;
-        if (t > 0) {
-            LOG("\t" << t << " bytes previously in buffer, copying first " << r << " bytes");
-            std::copy(b, b + r, buf.buf + t);
-            sync();
-        }
-        setp((char*)b + r, (char*)b + n);
-        pbump((int)(n - r));
         sync();
 
         return n;
