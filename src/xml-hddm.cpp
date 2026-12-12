@@ -183,6 +183,34 @@ static bool parseParticleType(std::string s, int32_t &val)
 }
 
 // true if the whole value was read as a number of the requested type
+// The end tag of a record: "</", the tag name, optional white space, ">".
+// Returns the position just after the ">" of the first end tag in text that
+// matches name exactly ("</ev" does not match "</evx"). If text ends inside
+// an end tag that may still match (the ">" is on the next line), partial is
+// set and npos returned; otherwise npos with partial false.
+static XString::size_type findEndTag(const XString &text, const XString &name,
+                                     bool &partial)
+{
+   const XString endTag = "</" + name;
+   partial = false;
+   for (XString::size_type at = text.find(endTag); at != XString::npos;
+        at = text.find(endTag, at + 1))
+   {
+      XString::size_type next = at + endTag.size();
+      next = text.find_first_not_of(" \t\r\n", next);
+      if (next == XString::npos)
+      {
+         partial = true;
+         return XString::npos;
+      }
+      else if (text[next] == '>')
+      {
+         return next + 1;
+      }
+   }
+   return XString::npos;
+}
+
 static bool parsedAll(std::stringstream &valueStr)
 {
    return !valueStr.fail() && (valueStr >> std::ws).eof();
@@ -428,24 +456,42 @@ int main(int argC, char* argV[])
          }
          else
          {
-            XString endTag;
-            endTag = "</" + text.substr(start+1,
-                            text.find_first_of(" \t",start)-start-1);
-            while (text.find(endTag) == XString::npos)
+            // the tag name ends at white space, ">" or "/"
+            XString::size_type nameEnd =
+                            text.find_first_of(" \t\r\n>/", start+1);
+            XString name = text.substr(start+1, nameEnd-start-1);
+            bool partial;
+            XString::size_type close = findEndTag(text, name, partial);
+            while (close == XString::npos)
             {
-               ofs << text << std::endl;
-               if (! std::getline(*ifs,text))
+               if (partial)
                {
-                  std::cerr
-                       << "xml-hddm: unexpected end of input document, "
-                       << "missing " << endTag << ">" << std::endl;
-                  unlink(tmpFileStr.str().c_str());
-                  exit(1);
+                  // the end tag may continue on the next line
+                  XString more;
+                  if (std::getline(*ifs,more))
+                  {
+                     text += "\n" + more;
+                     close = findEndTag(text, name, partial);
+                     continue;
+                  }
                }
+               else
+               {
+                  ofs << text << std::endl;
+                  if (std::getline(*ifs,text))
+                  {
+                     close = findEndTag(text, name, partial);
+                     continue;
+                  }
+               }
+               std::cerr
+                    << "xml-hddm: unexpected end of input document, "
+                    << "missing </" << name << ">" << std::endl;
+               unlink(tmpFileStr.str().c_str());
+               exit(1);
             }
-            XString::size_type close = text.find('>', text.find(endTag));
-            ofs << text.substr(0,close+1) << std::endl;
-            text.erase(0,close+1);
+            ofs << text.substr(0,close) << std::endl;
+            text.erase(0,close);
          }
          ofs << "</HDDM>" << std::endl;
          ofs.close();
