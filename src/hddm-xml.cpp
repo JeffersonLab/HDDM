@@ -600,7 +600,7 @@ void XMLmaker::constructXML(xstream::xdr::istream *ifx,
             bool_t value;
             *ifx >> value;
             size -= 4;
-            attrStr << " " << nameS << "=\"" << value << "\"";
+            attrStr << " " << nameS << "=\"" << (value? "true" : "false") << "\"";
          }
          else if (typeS == "Particle_t")
          {
