@@ -435,7 +435,7 @@ namespace bz {
     istreambuf::istreambuf(std::streambuf *sb, int *left, unsigned int left_size)
     : common(sb), end(false), block_size(0), block_next(0), 
       new_block_start(0), new_block_offset(0),
-      leftovers(0)
+      leftovers(0), cut_pending(false), failed(false)
     {
         LOG("bz::istreambuf");
         int cret =::BZ2_bzDecompressInit(z_strm,
@@ -468,6 +468,7 @@ namespace bz {
         std::string what = "unexpected data after end of compressed stream "
                            "(concatenated files?)";
         fprintf(stderr, "%s\n", what.c_str());
+        sb->set_error(what);
         throw decompress_error(sb, what);
     }
 
@@ -478,6 +479,7 @@ namespace bz {
     [[noreturn]] static void truncated_input(istreambuf *sb) {
         std::string what = "compressed stream is cut short (file truncated?)";
         fprintf(stderr, "%s\n", what.c_str());
+        sb->set_error(what);
         throw decompress_error(sb, what);
     }
 
@@ -487,8 +489,10 @@ namespace bz {
         LOG("bz::istreambuf::raise_error (" << err << ") = " << what);
 
         if (what.size() > 0) {
+            set_error(what);
             throw decompress_error(this, what);
         } else {
+            set_error("decompression error");
             throw decompress_error(this);
         }
     }
@@ -545,8 +549,39 @@ namespace bz {
         return int(out.buf[0]);
     }
     
-    //read to buffer in place (apart from data already buffered)
+    // An error in the compressed stream is held back until the data decoded
+    // before it have been delivered: the call that meets it returns what it
+    // has (a short count) and the next call throws. The reader so delivers
+    // every complete record that precedes the damage or the cut, then fails.
     std::streamsize istreambuf::xsgetn(char *buffer, std::streamsize n) {
+        if (new_block_start > 0 || new_block_offset > 0) {
+            failed = false; // repositioned: a new start
+            cut_pending = false;
+            error_text.clear();
+        }
+        if (failed) {
+            throw decompress_error(this, error_text);
+        }
+        xsgetn_progress prog = {0, false};
+        try {
+            return xsgetn_decode(buffer, n, prog);
+        }
+        catch (decompress_error &e) {
+            failed = true;
+            end = true;
+            std::streamsize got = prog.user_out ? n - (std::streamsize)z_strm->avail_out
+                                                : prog.got;
+            if (got <= 0) {
+                throw;
+            }
+            block_offset += got - prog.got;
+            return got;
+        }
+    }
+
+    //read to buffer in place (apart from data already buffered)
+    std::streamsize istreambuf::xsgetn_decode(char *buffer, std::streamsize n,
+                                              xsgetn_progress &prog) {
         LOG("bz::istreambuf::xsgetn (" << n << ")");
 
         if (new_block_start > 0 || new_block_offset > 0) {
@@ -590,6 +625,7 @@ namespace bz {
             gbump((int)read);
             block_offset += read;
         }
+        prog.got = read;
 
         //inflate the rest directly into the user's buffer
         if (read < (int)n) {
@@ -601,6 +637,7 @@ namespace bz {
 
             z_strm->next_out = buffer + read;
             z_strm->avail_out = (unsigned int)(n - read);
+            prog.user_out = true;
 
             if (0 < z_strm->avail_in) {
                 decompress();
@@ -620,7 +657,11 @@ namespace bz {
 
     void istreambuf::read_decompress() {
         LOG("bz::istreambuf::read_decompress ");
+        if (cut_pending) { // the decoder has used all that arrived before the cut
+            truncated_input(this);
+        }
         bool reinit_decompressor = false;
+        bool cut = false;
         size_t read;
         if (block_size < 0) { // stream has no blocksize markers
             MUTEX_LOCK
@@ -682,8 +723,12 @@ namespace bz {
                     read = _sb->sgetn(in.buf, expected);
                 }
                 if (read != expected) {
-                    MUTEX_ESCAPE
-                    truncated_input(this);
+                    // the block is cut: decode what there is, then fail
+                    if (read == 0) {
+                        MUTEX_ESCAPE
+                        truncated_input(this);
+                    }
+                    cut = true;
                 }
                 leftovers->len = (int)_sb->sgetn(leftovers->buf, 8);
                 if (leftovers->len > 4) {
@@ -711,6 +756,10 @@ namespace bz {
                 truncated_input(this);
             }
             return;
+        }
+
+        if (cut && read < 10) { // not enough to start a decompressor on
+            truncated_input(this);
         }
 
         // We want to be able to start decompression at an arbitrary position
@@ -786,6 +835,9 @@ namespace bz {
         z_strm->next_in = in.buf;
         z_strm->avail_in = (unsigned int)read;
         decompress();
+        if (cut) { // report it when the decoded data have been delivered
+            cut_pending = true;
+        }
     }
 
     void istreambuf::decompress() {
