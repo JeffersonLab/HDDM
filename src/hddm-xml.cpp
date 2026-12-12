@@ -189,6 +189,66 @@ static std::string shortest(T value)
    return std::string(buf, res.ptr);
 }
 
+// string and anyURI attributes: the escape set of the generated library
+// (& < > " and the whitespace characters, which an attribute value would
+// otherwise normalize to blanks). Characters that XML 1.0 cannot hold
+// (control characters other than tab, newline and carriage return, invalid
+// UTF-8, the non-characters U+FFFE and U+FFFF) make it return false and
+// set why.
+static bool escapeXML(const std::string& value, std::string& out,
+                      std::string& why)
+{
+   out.clear();
+   const unsigned char *p = (const unsigned char*)value.data();
+   size_t n = value.size();
+   for (size_t i = 0; i < n; ) {
+      unsigned char ch = p[i];
+      if (ch >= 0x80) {
+         int len = (ch >= 0xc2 && ch <= 0xdf)? 2 :
+                   (ch >= 0xe0 && ch <= 0xef)? 3 :
+                   (ch >= 0xf0 && ch <= 0xf4)? 4 : 0;
+         unsigned int cp = (len == 2)? ch & 0x1f : (len == 3)? ch & 0x0f : ch & 0x07;
+         bool ok = (len != 0 && i + len <= n);
+         for (int k = 1; ok && k < len; ++k) {
+            ok = (p[i+k] & 0xc0) == 0x80;
+            cp = (cp << 6) | (p[i+k] & 0x3f);
+         }
+         ok = ok && !(len == 3 && cp < 0x800) && !(len == 4 && cp < 0x10000) &&
+              !(cp >= 0xd800 && cp <= 0xdfff) && cp <= 0x10ffff;
+         if (! ok) {
+            why = "invalid UTF-8 at byte " + std::to_string(i);
+            return false;
+         }
+         if (cp == 0xfffe || cp == 0xffff) {
+            why = "character U+" + std::string(cp == 0xfffe? "FFFE" : "FFFF") +
+                  " at byte " + std::to_string(i) + " is not allowed";
+            return false;
+         }
+         out.append((const char*)p + i, len);
+         i += len;
+         continue;
+      }
+      switch (ch) {
+         case '&':  out += "&amp;";  break;
+         case '<':  out += "&lt;";   break;
+         case '>':  out += "&gt;";   break;
+         case '"':  out += "&quot;"; break;
+         case '\n': out += "&#10;";  break;
+         case '\r': out += "&#13;";  break;
+         case '\t': out += "&#9;";   break;
+         default:
+            if (ch < 0x20) {
+               why = "control character 0x" + std::string(1, "0123456789abcdef"[ch >> 4]) +
+                     "0123456789abcdef"[ch & 15] + " at byte " + std::to_string(i);
+               return false;
+            }
+            out += (char)ch;
+      }
+      ++i;
+   }
+   return true;
+}
+
 void usage()
 {
    std::cerr
@@ -565,20 +625,14 @@ void XMLmaker::constructXML(xstream::xdr::istream *ifx,
                    << " cannot continue.";
                fail(msg.str());
             }
-            attrStr << " " << nameS << "=\"";
-            for (char ch : value) {
-               switch (ch) {
-                  case '&':  attrStr << "&amp;";  break;
-                  case '<':  attrStr << "&lt;";   break;
-                  case '>':  attrStr << "&gt;";   break;
-                  case '"':  attrStr << "&quot;"; break;
-                  case '\n': attrStr << "&#10;";  break;
-                  case '\r': attrStr << "&#13;";  break;
-                  case '\t': attrStr << "&#9;";   break;
-                  default:   attrStr << ch;
-               }
+            std::string escaped, why;
+            if (! escapeXML(value, escaped, why)) {
+               std::ostringstream msg;
+               msg << "string attribute " << S(nameS) << " of tag " << S(tagS)
+                   << " cannot be written in XML 1.0: " << why;
+               fail(msg.str());
             }
-            attrStr << "\"";
+            attrStr << " " << nameS << "=\"" << escaped << "\"";
          }
          else if (nameS == "minOccurs" || nameS == "maxOccurs")
          {
