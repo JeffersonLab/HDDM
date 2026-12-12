@@ -81,6 +81,7 @@
 #include <sstream>
 #include <iomanip>
 #include <limits>
+#include <charconv>
 
 #include "particleType.h"
 #include "hddm-record-reader.hpp"
@@ -177,6 +178,16 @@ class ostreambuffer : public std::streambuf {
       return pbase();
    }
 };
+
+// float and double attributes: the shortest text that reads back as exactly
+// the same value (std::to_chars)
+template <class T>
+static std::string shortest(T value)
+{
+   char buf[64];
+   auto res = std::to_chars(buf, buf + sizeof(buf), value);
+   return std::string(buf, res.ptr);
+}
 
 void usage()
 {
@@ -515,18 +526,14 @@ void XMLmaker::constructXML(xstream::xdr::istream *ifx,
             float value;
             *ifx >> value;
             size -= 4;
-            attrStr << " " << nameS << "=\""
-                    << std::setprecision(std::numeric_limits<float>::max_digits10)
-                    << value << "\"";
+            attrStr << " " << nameS << "=\"" << shortest(value) << "\"";
          }
          else if (typeS == "double")
          {
             double value;
             *ifx >> value;
             size -= 8;
-            attrStr << " " << nameS << "=\""
-                    << std::setprecision(std::numeric_limits<double>::max_digits10)
-                    << value << "\"";
+            attrStr << " " << nameS << "=\"" << shortest(value) << "\"";
          }
          else if (typeS == "boolean")
          {
