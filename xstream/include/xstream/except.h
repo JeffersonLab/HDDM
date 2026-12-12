@@ -35,18 +35,30 @@ class fatal_error: public std::ios::failure
             return "xstream";
         }
 
+        /*!
+         * \brief the message without the module prefix
+         *
+         */
+        const char* reason() const
+        {
+            return std::ios::failure::what();
+        }
+
         virtual const char* what() const throw()
         {
             try{
-                std::string w=module();
-                w+=":: ";
-                w+=(std::ios::failure::what());
-                return w.c_str();
+                m_what=module();
+                m_what+=":: ";
+                m_what+=(std::ios::failure::what());
+                return m_what.c_str();
             }
             catch(...){
                 return std::ios::failure::what();
             }
         }
+
+    private:
+        mutable std::string m_what; /*!< keeps what() valid after it returns */
 };
 
 #if 0

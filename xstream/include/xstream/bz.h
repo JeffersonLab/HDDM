@@ -203,6 +203,20 @@ class istreambuf: public common, public std::streambuf {
          */
         std::streamsize xsgetn(char *buffer, std::streamsize n);
 
+        /*!
+         * \brief how far xsgetn has got when it meets an error
+         */
+        struct xsgetn_progress {
+            std::streamsize got; /*!< bytes taken from the buffered data */
+            bool user_out; /*!< decoding directly into the caller's buffer */
+        };
+        std::streamsize xsgetn_decode(char *buffer, std::streamsize n,
+                                      xsgetn_progress &prog);
+
+        bool cut_pending; /*!<the input ends inside a block, reported when what arrived is decoded */
+        bool failed; /*!<an error is held back until the data before it are read */
+        std::string error_text; /*!<the decompressor's own message of the last error */
+
     public:
         /*!
          * \brief  using a streambuf to read from
@@ -218,6 +232,18 @@ class istreambuf: public common, public std::streambuf {
 
         std::streambuf *get_streambuf() {
             return _sb;
+        }
+        /*!
+         * \brief the decompressor's message of the last error, empty if none
+         *
+         * std::istream::read keeps only the bad bit of an error: a reader
+         * that gets it can ask here for the cause
+         */
+        const std::string &get_error() const {
+            return error_text;
+        }
+        void set_error(const std::string &what) {
+            error_text = what;
         }
         std::streamsize get_block_size() {
             return block_size;

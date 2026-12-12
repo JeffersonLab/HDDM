@@ -399,7 +399,7 @@ namespace z {
     istreambuf::istreambuf (std::streambuf *sb, int *left, unsigned int left_size)
     : common(sb), end(false), block_size(0), block_next(0), 
       new_block_start(0), new_block_offset(0),
-      leftovers(0)
+      leftovers(0), cut_pending(false), failed(false)
     {
         LOG ("z::istreambuf");
 
@@ -426,14 +426,37 @@ namespace z {
         }
     }
 
+    // A text block where a block size was expected: the header of a second
+    // file follows the last compressed block of the first one.
+    [[noreturn]] static void concatenated_files(istreambuf *sb) {
+        std::string what = "unexpected data after end of compressed stream "
+                           "(concatenated files?)";
+        fprintf(stderr, "%s\n", what.c_str());
+        sb->set_error(what);
+        throw decompress_error(sb, what);
+    }
+
+    // The input ends inside a compressed block, inside the four bytes of a
+    // block size, or before the decompressor saw the end of its stream
+    // (block_next is zero after an end of stream). The decompressor would
+    // deliver what it could and the reader would see an ordinary end of file.
+    [[noreturn]] static void truncated_input(istreambuf *sb) {
+        std::string what = "compressed stream is cut short (file truncated?)";
+        fprintf(stderr, "%s\n", what.c_str());
+        sb->set_error(what);
+        throw decompress_error(sb, what);
+    }
+
     void istreambuf::raise_error(int err) {
         std::string what = error_str(err);
 
         LOG("z::istreambuf::raise_error (" << err << ") = " << what);
 
         if (what.size() > 0) {
+            set_error(what);
             throw decompress_error(this, what);
         } else {
+            set_error("decompression error");
             throw decompress_error(this);
         }
     }
@@ -491,8 +514,39 @@ namespace z {
         return int(out.buf[0]);
     }
     
-    //read to buffer in place (apart from data already buffered)
+    // An error in the compressed stream is held back until the data decoded
+    // before it have been delivered: the call that meets it returns what it
+    // has (a short count) and the next call throws. The reader so delivers
+    // every complete record that precedes the damage or the cut, then fails.
     std::streamsize istreambuf::xsgetn(char *buffer, std::streamsize n) {
+        if (new_block_start > 0 || new_block_offset > 0) {
+            failed = false; // repositioned: a new start
+            cut_pending = false;
+            error_text.clear();
+        }
+        if (failed) {
+            throw decompress_error(this, error_text);
+        }
+        xsgetn_progress prog = {0, false};
+        try {
+            return xsgetn_decode(buffer, n, prog);
+        }
+        catch (decompress_error &e) {
+            failed = true;
+            end = true;
+            std::streamsize got = prog.user_out ? n - (std::streamsize)z_strm->avail_out
+                                                : prog.got;
+            if (got <= 0) {
+                throw;
+            }
+            block_offset += got - prog.got;
+            return got;
+        }
+    }
+
+    //read to buffer in place (apart from data already buffered)
+    std::streamsize istreambuf::xsgetn_decode(char *buffer, std::streamsize n,
+                                              xsgetn_progress &prog) {
         LOG("z::istreambuf::xsgetn (" << n << ")");
 
         if (new_block_start > 0 || new_block_offset > 0) {
@@ -536,6 +590,7 @@ namespace z {
             gbump(read);
             block_offset += read;
         }
+        prog.got = read;
 
         //inflate the rest directly into the user's buffer
         if (read < n) {
@@ -547,6 +602,7 @@ namespace z {
 
             z_strm->next_out = reinterpret_cast < Bytef* >(buffer) + read;
             z_strm->avail_out = (unsigned int)(n - read);
+            prog.user_out = true;
 
             if (0 < z_strm->avail_in) {
                 inflate();
@@ -566,7 +622,11 @@ namespace z {
 
     void istreambuf::read_inflate( const flush_kind f) {
         LOG("z::istreambuf::read_inflate " << f);
+        if (cut_pending) { // the decoder has used all that arrived before the cut
+            truncated_input(this);
+        }
         bool reinit_inflator = false;
+        bool cut = false;
         size_t read;
         if (block_size < 0) { // stream has no blocksize markers
             MUTEX_LOCK
@@ -604,19 +664,36 @@ namespace z {
                 if (read != 4) {
                     end = true;
                     MUTEX_ESCAPE
+                    if (read > 0 || block_next != 0) {
+                        truncated_input(this);
+                    }
                     return;
                 }
+            }
+            if (leftovers->buf[0] == '<') { // xml header of the next file
+                MUTEX_ESCAPE
+                concatenated_files(this);
             }
             if (leftovers->buf[0] == 0) { // z blocks have prefixed blocksize
                 int *size = (int*)leftovers->buf;
                 block_size = ntohl(*size);
                 read -= 4;
+                size_t expected = block_size;
                 if (reinit_inflator && read > 0) {
                     std::memcpy(in.buf, leftovers->buf + 4, read);
                     read += _sb->sgetn(in.buf + read, block_size - read);
                 }
                 else {
-                    read = _sb->sgetn(in.buf, block_size - read);
+                    expected = block_size - read;
+                    read = _sb->sgetn(in.buf, expected);
+                }
+                if (read != expected) {
+                    // the block is cut: decode what there is, then fail
+                    if (read == 0) {
+                        MUTEX_ESCAPE
+                        truncated_input(this);
+                    }
+                    cut = true;
                 }
                 leftovers->len = (int)_sb->sgetn(leftovers->buf, 8);
                 if (leftovers->len > 4) {
@@ -640,6 +717,9 @@ namespace z {
 
         if (0 == read) {
             end = true;
+            if (block_next != 0) {
+                truncated_input(this);
+            }
             return;
         }
 
@@ -669,6 +749,9 @@ namespace z {
         z_strm->next_in = reinterpret_cast < Bytef* >(in.buf);
         z_strm->avail_in = (unsigned int)read;
         inflate(f);
+        if (cut) { // report it when the decoded data have been delivered
+            cut_pending = true;
+        }
     }
 
     void istreambuf::inflate(const flush_kind f) {
@@ -679,12 +762,6 @@ namespace z {
         if (Z_STREAM_END == cret) {
             z_strm->avail_in = 0;
             block_next = 0;
-        }
-        else if (cret == Z_DATA_ERROR && z_strm->avail_in == 0) {
-            // Ignore CRC errors at the end of stream because we may not have
-            // started inflating at the beginning. We can rely on the CRC
-            // checks that are present within each compressed block anyway.
-            end = true;
         }
         else if (Z_OK != cret) {
             printf("z input stream crapping out, cret is %d\n", cret);
