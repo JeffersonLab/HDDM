@@ -1225,7 +1225,7 @@ void CodeBuilder::constructUnpackers()
          else if (typeS == "long")
          {
             cFile << "#ifndef XDR_LONGLONG_MISSING"             << std::endl
-                  << "         if (! xdr_longlong_t(xdrs,&this1->"
+                  << "         if (! xdr_longlong_t(xdrs,(quad_t*)&this1->"
                   << nameStr << "))"                            << std::endl
                   << "            XDRerror();"                  << std::endl
                   << "#else"                                    << std::endl
@@ -1566,7 +1566,7 @@ void CodeBuilder::constructPackers()
          if (typeS == "long")
          {
             cFile << "#ifndef XDR_LONGLONG_MISSING"             << std::endl
-                  << "         if (! xdr_longlong_t(xdrs,&this1->"
+                  << "         if (! xdr_longlong_t(xdrs,(quad_t*)&this1->"
                   << nameStr << "))"                            << std::endl
                   << "            XDRerror();"                  << std::endl
                   << "#else"                                    << std::endl
