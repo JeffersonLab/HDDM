@@ -108,7 +108,9 @@ static bool parseParticleName(const std::string &s, int32_t &val)
    if (exact.empty()) {
       // every code that has a name (ParticleType returns
       // "UnknownParticle" for codes without one)
-      for (int32_t p = 0; p < 1024; ++p) {
+      // Particle_t has no fixed underlying type and its largest code is
+      // below 256: values outside 0..255 are not valid Particle_t values
+      for (int32_t p = 0; p < 256; ++p) {
          std::string name(ParticleType((Particle_t)p));
          if (p != 0 && name == "UnknownParticle")
             continue;
@@ -116,6 +118,11 @@ static bool parseParticleName(const std::string &s, int32_t &val)
          nocase.emplace(lowercase(name), p);
       }
    }
+   // the names of the Particle_t type in the hddm xml schema
+   // (schemas/hddm-schema.xsl) that differ from ParticleType()
+   static const std::map<std::string, int32_t> schema = {
+      {"unknown", UnknownParticle}, {"gamma", Gamma}, {"mu+", MuonPlus},
+      {"mu-", MuonMinus}, {"kL", KLong}, {"kS", KShort}};
    auto it = exact.find(s);
    if (it != exact.end()) {
       val = it->second;
@@ -124,6 +131,11 @@ static bool parseParticleName(const std::string &s, int32_t &val)
    it = nocase.find(lowercase(s));
    if (it != nocase.end()) {
       val = it->second;
+      return true;
+   }
+   auto is = schema.find(s);
+   if (is != schema.end()) {
+      val = is->second;
       return true;
    }
    return false;
@@ -152,7 +164,12 @@ static bool parseParticleType(std::string s, int32_t &val)
    {
       std::string name = s.substr(0, open);
       int32_t named;
-      if (!parseParticleName(name, named) || named != val) {
+      if (!parseParticleName(name, named)) {
+         // "K*(892)" or "f0(1500)": an unknown name whose parentheses
+         // hold a mass, not a code written by hddm-xml
+         return false;
+      }
+      if (named != val) {
          static std::set<std::string> warned;
          if (warned.insert(s).second)
             std::cerr << "xml-hddm: warning: particle type \"" << s
@@ -163,6 +180,50 @@ static bool parseParticleType(std::string s, int32_t &val)
       return true;
    }
    return false;
+}
+
+// true if the whole value was read as a number of the requested type
+// The end tag of a record: "</", the tag name, optional white space, ">".
+// Returns the position just after the ">" of the first end tag in text that
+// matches name exactly ("</ev" does not match "</evx"). If text ends inside
+// an end tag that may still match (the ">" is on the next line), partial is
+// set and npos returned; otherwise npos with partial false.
+static XString::size_type findEndTag(const XString &text, const XString &name,
+                                     bool &partial)
+{
+   const XString endTag = "</" + name;
+   partial = false;
+   for (XString::size_type at = text.find(endTag); at != XString::npos;
+        at = text.find(endTag, at + 1))
+   {
+      XString::size_type next = at + endTag.size();
+      next = text.find_first_not_of(" \t\r\n", next);
+      if (next == XString::npos)
+      {
+         partial = true;
+         return XString::npos;
+      }
+      else if (text[next] == '>')
+      {
+         return next + 1;
+      }
+   }
+   return XString::npos;
+}
+
+static bool parsedAll(std::stringstream &valueStr)
+{
+   return !valueStr.fail() && (valueStr >> std::ws).eof();
+}
+
+static void badValue(const XString &tag, const XString &attr,
+                     const XString &value, const XString &type)
+{
+   std::cerr
+        << "xml-hddm: Inconsistency in input xml document" << std::endl
+        << "tag " << tag << ", attribute " << attr << ": \"" << value
+        << "\" is not a valid " << type << std::endl;
+   exit(1);
 }
 
 class HDDMmaker
@@ -345,17 +406,6 @@ int main(int argC, char* argV[])
 
       XString text(line);
 
-      std::ofstream ofs(tmpFileStr.str().c_str());
-      if (! ofs.is_open())
-      {
-         std::cerr
-              << "xml-hddm: Error opening temp file "
-              << tmpFileStr.str() << std::endl;
-         exit(2);
-      }
-      ofs << xmlHeader << std::endl;
-      ofs << docHeader << std::endl;
-
       while (text.size())
       {
          XString::size_type start = text.find_first_of("<");
@@ -367,6 +417,16 @@ int main(int argC, char* argV[])
          {
             break;
          }
+         std::ofstream ofs(tmpFileStr.str().c_str());
+         if (! ofs.is_open())
+         {
+            std::cerr
+                 << "xml-hddm: Error opening temp file "
+                 << tmpFileStr.str() << std::endl;
+            exit(2);
+         }
+         ofs << xmlHeader << std::endl;
+         ofs << docHeader << std::endl;
          XString::size_type end = text.find_first_of('>');
          while (end == XString::npos)
          {
@@ -376,10 +436,16 @@ int main(int argC, char* argV[])
                     << "xml-hddm: tag too long in input document" << std::endl;
                exit(1);
             }
+            else if (std::getline(*ifs,line))
+            {
+               text += line;
+            }
             else
             {
-               std::getline(*ifs,line);
-               text += line;
+               std::cerr
+                    << "xml-hddm: unexpected end of input document" << std::endl;
+               unlink(tmpFileStr.str().c_str());
+               exit(1);
             }
             end = text.find_first_of('>');
          }
@@ -390,15 +456,42 @@ int main(int argC, char* argV[])
          }
          else
          {
-            XString endTag;
-            endTag = "</" + text.substr(start+1,
-                            text.find_first_of(" \t",start)-start-1);
-            while (text.find(endTag) == XString::npos)
+            // the tag name ends at white space, ">" or "/"
+            XString::size_type nameEnd =
+                            text.find_first_of(" \t\r\n>/", start+1);
+            XString name = text.substr(start+1, nameEnd-start-1);
+            bool partial;
+            XString::size_type close = findEndTag(text, name, partial);
+            while (close == XString::npos)
             {
-               ofs << text << std::endl;
-               std::getline(*ifs,text);
+               if (partial)
+               {
+                  // the end tag may continue on the next line
+                  XString more;
+                  if (std::getline(*ifs,more))
+                  {
+                     text += "\n" + more;
+                     close = findEndTag(text, name, partial);
+                     continue;
+                  }
+               }
+               else
+               {
+                  ofs << text << std::endl;
+                  if (std::getline(*ifs,text))
+                  {
+                     close = findEndTag(text, name, partial);
+                     continue;
+                  }
+               }
+               std::cerr
+                    << "xml-hddm: unexpected end of input document, "
+                    << "missing </" << name << ">" << std::endl;
+               unlink(tmpFileStr.str().c_str());
+               exit(1);
             }
-            ofs << text << std::endl;
+            ofs << text.substr(0,close) << std::endl;
+            text.erase(0,close);
          }
          ofs << "</HDDM>" << std::endl;
          ofs.close();
@@ -528,7 +621,7 @@ void HDDMmaker::outputStream(DOMElement* thisEl, DOMElement* modelEl,
       {
          continue;
       }
-      else if (valueS == "" && typeS != "string")
+      else if (valueS == "" && typeS != "string" && typeS != "anyURI")
       {
          std::cerr
               << "xml-hddm: Inconsistency in input xml document" << std::endl
@@ -541,17 +634,21 @@ void HDDMmaker::outputStream(DOMElement* thisEl, DOMElement* modelEl,
       {
          int32_t val;
          valueStr >> val;
+         if (!parsedAll(valueStr))
+            badValue(thisS, attrS, valueS, typeS);
          ofx << val;
       }
       if (typeS == "long")
       {
          int64_t val;
          valueStr >> val;
+         if (!parsedAll(valueStr))
+            badValue(thisS, attrS, valueS, typeS);
          ofx << val;
       }
       else if (typeS == "float")
       {
-         float val;
+         float val = 0;
          if (valueS == "nan") {
             val = NAN;
          }
@@ -566,6 +663,8 @@ void HDDMmaker::outputStream(DOMElement* thisEl, DOMElement* modelEl,
          }
          else {
             valueStr >> val;
+            if (!parsedAll(valueStr))
+               badValue(thisS, attrS, valueS, typeS);
          }
          ofx << val;
       }
@@ -586,13 +685,21 @@ void HDDMmaker::outputStream(DOMElement* thisEl, DOMElement* modelEl,
          }
          else {
             valueStr >> val;
+            if (!parsedAll(valueStr))
+               badValue(thisS, attrS, valueS, typeS);
          }
          ofx << val;
       }
       else if (typeS == "boolean")
       {
+         // xs:boolean: true, false, 1 or 0
          int val;
-         valueStr >> val;
+         if (valueS == "true" || valueS == "1")
+            val = 1;
+         else if (valueS == "false" || valueS == "0")
+            val = 0;
+         else
+            badValue(thisS, attrS, valueS, typeS);
          ofx << val;
       }
       else if (typeS == "Particle_t")

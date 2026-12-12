@@ -58,6 +58,19 @@
 namespace xstream {
 namespace z {
 
+    // Largest compressed block accepted from the prefixed block size: the
+    // same 256 MiB rule as for a record (xstream::max_record_size). It is
+    // below 0x78000000, so a size prefix never starts with the 0x78 of a
+    // z stream that has no prefix.
+    static const int max_block_size = max_record_size;
+
+    // The four bytes where a block size was expected are not one.
+    [[noreturn]] static void bad_block_size(istreambuf *sb, int size) {
+        std::string what = "invalid compressed block size " + std::to_string(size);
+        fprintf(stderr, "%s\n", what.c_str());
+        throw decompress_error(sb, what);
+    }
+
 // define the standard header for a zlib stream that can be used
 // to prime the inflate engine to start at an arbitrary block in
 // an input stream
@@ -292,6 +305,8 @@ namespace z {
 
         if (z_strm->avail_in + z_strm->total_in == 0)
            return 0;
+        if (z_strm->avail_in == 0 && f == no_sync)
+           return 0; // nothing to compress: deflate would report Z_BUF_ERROR
 
         bool redo = false;
         bool reinit_deflator = false;
@@ -502,7 +517,7 @@ namespace z {
         while (!end && z_strm->avail_out > 0) {
             read_inflate();
         }
-        if (end && z_strm->avail_out > 0) {
+        if (end && reinterpret_cast <char*> (z_strm->next_out) == out.buf) {
             LOG("\tend of stream (EOF)");
             //signal the stream has reached it's end
             return eof;
@@ -511,7 +526,7 @@ namespace z {
         //set streambuf pointers
         setg(out.buf, out.buf, reinterpret_cast <char*> (z_strm->next_out) );
 
-        return int(out.buf[0]);
+        return traits_type::to_int_type(out.buf[0]);
     }
     
     // An error in the compressed stream is held back until the data decoded
@@ -674,9 +689,25 @@ namespace z {
                 MUTEX_ESCAPE
                 concatenated_files(this);
             }
-            if (leftovers->buf[0] == 0) { // z blocks have prefixed blocksize
+            // a z stream starts with 0x78 (deflate, 32K window); any other
+            // leading byte is the first byte of a big-endian block size,
+            // which is nonzero for blocks of 16 MiB or more
+            if ((unsigned char)leftovers->buf[0] != 0x78) { // z blocks have prefixed blocksize
                 int *size = (int*)leftovers->buf;
-                block_size = ntohl(*size);
+                int new_size = ntohl(*size);
+                if (new_size <= 0 || new_size > max_block_size) {
+                    // not a block size: damaged input, or the end of a
+                    // stream followed by something else
+                    MUTEX_ESCAPE
+                    bad_block_size(this, new_size);
+                }
+                block_size = new_size;
+                if ((size_t)block_size + 4 > in.size) {
+                    // a block longer than the input buffer (writers grow their
+                    // output buffer for large records): grow to hold it plus
+                    // the 4 look-ahead bytes appended below
+                    in.resize((size_t)block_size + 4);
+                }
                 read -= 4;
                 size_t expected = block_size;
                 if (reinit_inflator && read > 0) {

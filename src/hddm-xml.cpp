@@ -79,8 +79,12 @@
 #include <iostream>
 #include <fstream>
 #include <sstream>
+#include <iomanip>
+#include <limits>
+#include <charconv>
 
 #include "particleType.h"
+#include "hddm-record-reader.hpp"
 
 
 #define X(str) XString(str).unicode_str()
@@ -98,9 +102,17 @@ class XMLmaker
    XMLmaker() {};
    ~XMLmaker() {};
 
+   // writeXML collects the output of one record, commit writes it out;
+   // the one error path of the tool, fail, drops the record it was in,
+   // closes the document and stops, so that the output is well-formed
    void writeXML(const XString& s);
+   void commit();
+   [[noreturn]] void fail(const std::string& message);
    void constructXML(xstream::xdr::istream *ifx, DOMElement* el,
                      int size, int depth);
+
+ private:
+   std::string pending;
 };
 
 class istreambuffer : public std::streambuf {
@@ -167,6 +179,76 @@ class ostreambuffer : public std::streambuf {
    }
 };
 
+// float and double attributes: the shortest text that reads back as exactly
+// the same value (std::to_chars)
+template <class T>
+static std::string shortest(T value)
+{
+   char buf[64];
+   auto res = std::to_chars(buf, buf + sizeof(buf), value);
+   return std::string(buf, res.ptr);
+}
+
+// string and anyURI attributes: the escape set of the generated library
+// (& < > " and the whitespace characters, which an attribute value would
+// otherwise normalize to blanks). Characters that XML 1.0 cannot hold
+// (control characters other than tab, newline and carriage return, invalid
+// UTF-8, the non-characters U+FFFE and U+FFFF) make it return false and
+// set why.
+static bool escapeXML(const std::string& value, std::string& out,
+                      std::string& why)
+{
+   out.clear();
+   const unsigned char *p = (const unsigned char*)value.data();
+   size_t n = value.size();
+   for (size_t i = 0; i < n; ) {
+      unsigned char ch = p[i];
+      if (ch >= 0x80) {
+         int len = (ch >= 0xc2 && ch <= 0xdf)? 2 :
+                   (ch >= 0xe0 && ch <= 0xef)? 3 :
+                   (ch >= 0xf0 && ch <= 0xf4)? 4 : 0;
+         unsigned int cp = (len == 2)? ch & 0x1f : (len == 3)? ch & 0x0f : ch & 0x07;
+         bool ok = (len != 0 && i + len <= n);
+         for (int k = 1; ok && k < len; ++k) {
+            ok = (p[i+k] & 0xc0) == 0x80;
+            cp = (cp << 6) | (p[i+k] & 0x3f);
+         }
+         ok = ok && !(len == 3 && cp < 0x800) && !(len == 4 && cp < 0x10000) &&
+              !(cp >= 0xd800 && cp <= 0xdfff) && cp <= 0x10ffff;
+         if (! ok) {
+            why = "invalid UTF-8 at byte " + std::to_string(i);
+            return false;
+         }
+         if (cp == 0xfffe || cp == 0xffff) {
+            why = "character U+" + std::string(cp == 0xfffe? "FFFE" : "FFFF") +
+                  " at byte " + std::to_string(i) + " is not allowed";
+            return false;
+         }
+         out.append((const char*)p + i, len);
+         i += len;
+         continue;
+      }
+      switch (ch) {
+         case '&':  out += "&amp;";  break;
+         case '<':  out += "&lt;";   break;
+         case '>':  out += "&gt;";   break;
+         case '"':  out += "&quot;"; break;
+         case '\n': out += "&#10;";  break;
+         case '\r': out += "&#13;";  break;
+         case '\t': out += "&#9;";   break;
+         default:
+            if (ch < 0x20) {
+               why = "control character 0x" + std::string(1, "0123456789abcdef"[ch >> 4]) +
+                     "0123456789abcdef"[ch & 15] + " at byte " + std::to_string(i);
+               return false;
+            }
+            out += (char)ch;
+      }
+      ++i;
+   }
+   return true;
+}
+
 void usage()
 {
    std::cerr
@@ -211,7 +293,7 @@ int main(int argC, char* argV[])
       }
       else if (strcmp(argV[argInd],"-n") == 0)
       {
-         if (!sscanf(argV[++argInd],"%d",&reqcount))
+         if (argInd + 1 >= argC || !sscanf(argV[++argInd],"%d",&reqcount))
          {
             usage();
             return 1;
@@ -338,23 +420,25 @@ int main(int argC, char* argV[])
   
    builder.writeXML(xmlPreamble);
    builder.writeXML(xmlHeader);
+   builder.commit();
 
-   int event_buffer_size;
-   char *event_buffer = new char[event_buffer_size = 1000000];
-   istreambuffer *isbuf = new istreambuffer(event_buffer,event_buffer_size);
-   xstream::xdr::istream *ifx = new xstream::xdr::istream(isbuf);
-   int integrity_check_mode = 0;
-   int compression_mode = 0;
-   while (reqcount && ifs->good())
+   hddm_tools::record_reader reader(*ifs, !BAD_CRC_IS_ONLY_WARNING);
+   while (reqcount)
    {
       DOMNodeList* contList = rootEl->getChildNodes();
       int contLength = (int)contList->getLength();
-      int tsize;
-      ifs->read(event_buffer,4);
-      if (ifs->eof()) {
-         break;
+      try {
+         if (! reader.next())
+            break;
       }
-      isbuf->reset();
+      catch (const std::exception &e) {
+         builder.fail(e.what());
+      }
+      --reqcount;
+      int tsize = reader.size();
+      istreambuffer isbuf(const_cast<char*>(reader.data()), tsize + 4);
+      xstream::xdr::istream xdrs(&isbuf);
+      xstream::xdr::istream *ifx = &xdrs;
       *ifx >> tsize;
 #ifdef VERBOSE_HDDM_LOGGING
       XString tnameS(rootEl->getTagName());
@@ -362,121 +446,6 @@ int main(int argC, char* argV[])
                 << " found with size " << tsize
                 << std::endl;
 #endif
-      if (tsize <= 0)
-      {
-         break;
-      }
-      else if (tsize == 1) {
-         int size, format, flags;
-         ifs->read(event_buffer+4,4);
-         *ifx >> size;
-         ifs->read(event_buffer+8,size);
-         *ifx >> format >> flags;
-         int compression_flags = flags & 0xf0;
-         int integrity_flags = flags & 0x0f;
-         std::streambuf *fin_sb = 0;
-         xstream::z::istreambuf *zin_sb = 0;
-         xstream::bz::istreambuf *bzin_sb = 0;
-         int *leftovers = new int[100];
-         int sizeof_leftovers = sizeof(int[100]);
-         leftovers[0] = 0;
-         if (compression_flags == compression_mode) {
-            fin_sb = ifs->rdbuf();
-         }
-         else if (size == 8 && format == 0 && compression_flags == 0x10) {
-            if (compression_mode == 0x20) {
-               bzin_sb = (xstream::bz::istreambuf*)ifs->rdbuf();
-            }
-            compression_mode = compression_flags;
-            zin_sb = new xstream::z::istreambuf(ifs->rdbuf(),
-                                                leftovers, sizeof_leftovers);
-            ifs->rdbuf(zin_sb);
-            if (bzin_sb != 0)
-               delete bzin_sb;
-         }
-         else if (size == 8 && format == 0 && compression_flags == 0x20) {
-            if (compression_mode == 0x10) {
-               zin_sb = (xstream::z::istreambuf*)ifs->rdbuf();
-            }
-            compression_mode = compression_flags;
-            bzin_sb = new xstream::bz::istreambuf(ifs->rdbuf(),
-                                                  leftovers, sizeof_leftovers);
-            ifs->rdbuf(bzin_sb);
-            if (zin_sb != 0)
-               delete zin_sb;
-         }
-         else {
-            if (compression_mode == 0x20) {
-               bzin_sb = (xstream::bz::istreambuf*)ifs->rdbuf();
-               fin_sb = bzin_sb->get_streambuf();
-            }
-            else if (compression_mode == 0x10) {
-               zin_sb = (xstream::z::istreambuf*)ifs->rdbuf();
-               fin_sb = zin_sb->get_streambuf();
-            }
-            compression_mode = compression_flags;
-            ifs->rdbuf(fin_sb);
-            if (zin_sb != 0)
-               delete zin_sb;
-            if (bzin_sb != 0)
-               delete bzin_sb;
-         }
-         if (size == 8 && format == 0 && integrity_flags == 0x0) {
-            integrity_check_mode = 0;
-         }
-         else if (size == 8 && format == 0 && integrity_flags == 0x1) {
-            integrity_check_mode = 1;
-         }
-         else {
-            std::cerr << "hddm-xml error: unrecognized stream modifier"
-                         " encountered, this stream is no longer readable."
-                      << std::endl;
-            break;
-         }
-         continue;
-      }
-      else if (tsize+4 > event_buffer_size) {
-         delete ifx;
-         delete isbuf;
-         char *new_buffer = new char[event_buffer_size = tsize+1000];
-         isbuf = new istreambuffer(new_buffer,event_buffer_size);
-         ifx = new xstream::xdr::istream(isbuf);
-         memcpy(new_buffer,event_buffer,4);
-         *ifx >> tsize;
-         delete[] event_buffer;
-         event_buffer = new_buffer;
-      }
-      ifs->read(event_buffer+4,tsize);
-      --reqcount;
-
-      if (integrity_check_mode == 1) {
-         char crcbuf[10];
-         istreambuffer sbuf(crcbuf,10);
-         xstream::xdr::istream xstr(&sbuf);
-         unsigned int recorded_crc;
-         ifs->read(crcbuf,4);
-         xstr >> recorded_crc;
-         xstream::digest::crc32 crc;
-         std::ostream out(&crc);
-         out.write(event_buffer,tsize+4);
-         out.flush();
-         if (crc.digest() != recorded_crc) {
-#if BAD_CRC_IS_ONLY_WARNING
-            static int bad_crc_warning_needed = true;
-            char errmsg[] =
-                 "WARNING: data integrity crc check failed on input.\n";
-            if (bad_crc_warning_needed) {
-               std::cerr << errmsg << std::endl;
-               bad_crc_warning_needed = false;
-            }
-#else
-            std::cerr << "hddm-xml error: crc32 check error on input stream"
-                         " encountered, this stream is no longer readable."
-                      << std::endl;
-            break;
-#endif
-         }
-      }
 
       for (int c = 0; c < contLength; c++)
       {
@@ -487,37 +456,33 @@ int main(int argC, char* argV[])
             DOMElement* contEl = (DOMElement*) cont;
             int size;
             *ifx >> size;
+            if (size > tsize) {
+               XString cnameS(contEl->getTagName());
+               std::ostringstream msg;
+               msg << "size " << size << " of top-level tag "
+                   << S(cnameS) << " exceeds the record size " << tsize
+                   << ", cannot continue.";
+               builder.fail(msg.str());
+            }
 #ifdef VERBOSE_HDDM_LOGGING
             XString cnameS(contEl->getTagName());
             std::cerr << "hddm-xml : top-level tag " << S(cnameS)
                       << " found with size " << size
                       << std::endl;
 #endif
+            // minOccurs is advisory in hddm: a record without an element
+            // that has minOccurs >= 1 is valid data, nothing to report
             if (size > 0)
             {
                builder.constructXML(ifx,contEl,size,1);
             }
-            else {
-               XString repS(contEl->getAttribute(X("minOccurs")));
-               int rep = (repS == "")? 1 : atoi(S(repS));
-               if (rep != 0) {
-                  XString conameS(contEl->getTagName());
-                  std::cerr << "hddm-xml warning: top-level tag " << S(conameS)
-                            << " found with zero size "
-                            << "inside an event with size " << tsize
-                            << " continue? [y/n] ";
-                  std::string ans;
-                  std::cin >> ans;
-                  if (ans[0] != 'y' && ans[0] != 'Y') {
-                     exit(5);
-                  }
-               }
-            }
          }
       }
+      builder.commit();
    }
 
    builder.writeXML("</HDDM>\n");
+   builder.commit();
 
    if (ifs != &std::cin)
    {
@@ -531,14 +496,34 @@ int main(int argC, char* argV[])
 
 void XMLmaker::writeXML(const XString& s)
 {
-      if (xout.is_open())
-      {
-         xout << s;
-      }
-      else
-      {
-         std::cout << s;
-      }
+   pending += s;
+}
+
+void XMLmaker::commit()
+{
+   if (xout.is_open())
+   {
+      xout << pending;
+   }
+   else
+   {
+      std::cout << pending;
+   }
+   pending.clear();
+}
+
+void XMLmaker::fail(const std::string& message)
+{
+   std::cerr << "hddm-xml error: " << message << std::endl;
+   pending.clear();
+   writeXML("</HDDM>\n");
+   commit();
+   if (xout.is_open())
+   {
+      xout.close();
+   }
+   std::cout.flush();
+   exit(5);
 }
 
 /* Generate the output xml document according the DOM;
@@ -557,6 +542,13 @@ void XMLmaker::constructXML(xstream::xdr::istream *ifx,
    {
       *ifx >> rep;
       size -= 4;
+      if (rep < 0 || rep > size) {
+         std::ostringstream msg;
+         msg << "repeat count " << rep << " of tag "
+             << S(tagS) << " does not fit in its size " << size
+             << ", cannot continue.";
+         fail(msg.str());
+      }
    }
 
    int r;
@@ -594,28 +586,31 @@ void XMLmaker::constructXML(xstream::xdr::istream *ifx,
             float value;
             *ifx >> value;
             size -= 4;
-            attrStr << " " << nameS << "=\"" << value << "\"";
+            attrStr << " " << nameS << "=\"" << shortest(value) << "\"";
          }
          else if (typeS == "double")
          {
             double value;
             *ifx >> value;
             size -= 8;
-            attrStr << " " << nameS << "=\"" << value << "\"";
+            attrStr << " " << nameS << "=\"" << shortest(value) << "\"";
          }
          else if (typeS == "boolean")
          {
             bool_t value;
             *ifx >> value;
             size -= 4;
-            attrStr << " " << nameS << "=\"" << value << "\"";
+            attrStr << " " << nameS << "=\"" << (value? "true" : "false") << "\"";
          }
          else if (typeS == "Particle_t")
          {
             int32_t value;
             *ifx >> value;
             size -= 4;
-            attrStr << " " << nameS << "=\"" << ParticleType((Particle_t)value) << "(" << value << ")" << "\"";
+            // Particle_t values outside 0..255 are not valid enum values
+            const char *pname = (value >= 0 && value < 256)?
+                                ParticleType((Particle_t)value) : "UnknownParticle";
+            attrStr << " " << nameS << "=\"" << pname << "(" << value << ")" << "\"";
          }
          else if (typeS == "string" || typeS == "anyURI")
          {
@@ -623,7 +618,21 @@ void XMLmaker::constructXML(xstream::xdr::istream *ifx,
             *ifx >> value;
             int strsize = (int)value.size();
             size -= strsize + 4 + ((strsize % 4)? 4-(strsize % 4) : 0);
-            attrStr << " " << nameS << "=\"" << value << "\"";
+            if (size < 0) {
+               std::ostringstream msg;
+               msg << "string attribute " << S(nameS)
+                   << " of tag " << S(tagS) << " overruns its size,"
+                   << " cannot continue.";
+               fail(msg.str());
+            }
+            std::string escaped, why;
+            if (! escapeXML(value, escaped, why)) {
+               std::ostringstream msg;
+               msg << "string attribute " << S(nameS) << " of tag " << S(tagS)
+                   << " cannot be written in XML 1.0: " << why;
+               fail(msg.str());
+            }
+            attrStr << " " << nameS << "=\"" << escaped << "\"";
          }
          else if (nameS == "minOccurs" || nameS == "maxOccurs")
          {
@@ -657,6 +666,15 @@ void XMLmaker::constructXML(xstream::xdr::istream *ifx,
             int csize;
             *ifx >> csize;
             size -= 4;
+            if (csize > size) {
+               XString cnameS(contEl->getTagName());
+               std::ostringstream msg;
+               msg << "size " << csize << " of tag "
+                   << S(cnameS) << " exceeds the remaining size " << size
+                   << " of its parent " << S(tagS)
+                   << ", cannot continue.";
+               fail(msg.str());
+            }
 #ifdef VERBOSE_HDDM_LOGGING
             XString cnameS(contEl->getTagName());
             std::cerr << "hddm-xml : tag " << S(cnameS)
@@ -667,23 +685,6 @@ void XMLmaker::constructXML(xstream::xdr::istream *ifx,
                constructXML(ifx,contEl,csize,depth +1);
                size -= csize;
             }
-#ifdef VERBOSE_HDDM_LOGGING
-            else {
-               XString irepS(contEl->getAttribute(X("minOccurs")));
-               int irep = (irepS == "")? 1 : atoi(S(irepS));
-               if (irep != 0) {
-                  XString conameS(contEl->getTagName());
-                  std::cerr << "hddm-xml warning: tag " << S(conameS)
-                            << " found with zero size, "
-                            << "continue? [y/n] ";
-                  std::string ans;
-                  std::cin >> ans;
-                  if (ans[0] != 'y' && ans[0] != 'Y') {
-                     exit(5);
-                  }
-               }
-            }
-#endif
          }
       }
 
@@ -698,15 +699,17 @@ void XMLmaker::constructXML(xstream::xdr::istream *ifx,
       }
    }
    if (size != 0) {
-      std::cerr << "hddm-xml : size mismatch in tag " << S(tagS)
-                << ", remainder is " << size
-                << ", cannot continue." << std::endl;
-      exit(5);
+      std::ostringstream msg;
+      msg << "size mismatch in tag " << S(tagS)
+          << ", remainder is " << size
+          << ", cannot continue.";
+      fail(msg.str());
    }
    else if (explicit_repeat_count && r != rep) {
-      std::cerr << "hddm-xml : repeat count mismatch in tag " << S(tagS)
-                << ", expected " << rep << " but saw " << r
-                << ", cannot continue." << std::endl;
-      exit(5);
+      std::ostringstream msg;
+      msg << "repeat count mismatch in tag " << S(tagS)
+          << ", expected " << rep << " but saw " << r
+          << ", cannot continue.";
+      fail(msg.str());
    }
 }

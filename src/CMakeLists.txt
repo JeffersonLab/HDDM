@@ -36,7 +36,7 @@ add_executable(hddm-cpp hddm-cpp.cpp XString.cpp XParsers.cpp md5.c)
 add_executable(hddm-c hddm-c.cpp XString.cpp XParsers.cpp md5.c)
 add_executable(hddm-py hddm-py.cpp XString.cpp XParsers.cpp md5.c)
 add_executable(hddmcat hddmcat.cpp)
-if(${ROOTSYS})
+if(ROOTSYS)
     add_executable(hddm-root hddm-root.cpp XString.cpp XParsers.cpp md5.c)
 endif()
 
@@ -72,7 +72,7 @@ target_include_directories(hddm-c PUBLIC ${EXTRA_INCLUDE_DIRS})
 target_include_directories(hddm-py PUBLIC ${EXTRA_INCLUDE_DIRS})
 target_include_directories(hddmcat PUBLIC ${EXTRA_INCLUDE_DIRS})
 
-if(${ROOTSYS})
+if(ROOTSYS)
     target_include_directories(hddm-root PUBLIC ${EXTRA_INCLUDE_DIRS}
 	                       "${ROOTSYS}/include"
                                )

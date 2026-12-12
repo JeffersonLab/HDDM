@@ -74,9 +74,10 @@ typedef xstream::xdr::istream ixstream;
 
 class attribute_t {
  protected:
-   attribute_t() : fName(""), fType("") {}
-   attribute_t(XString name) : fName(name), fType("") {}
-   attribute_t(XString name, XString type) : fName(name), fType(type) {}
+   attribute_t() : fName(""), fType(""), fWarned(false) {}
+   attribute_t(XString name) : fName(name), fType(""), fWarned(false) {}
+   attribute_t(XString name, XString type)
+    : fName(name), fType(type), fWarned(false) {}
    virtual ~attribute_t() {}
 
  public:
@@ -87,6 +88,20 @@ class attribute_t {
    virtual XString get_name() { return fName; }
    virtual XString get_type() { return fType; }
 
+ protected:
+   // copy a string value into an 80-character buffer, and warn the first
+   // time that this attribute has a value that is cut
+   void copy_cut(char *dst, const char *src) {
+      strncpy(dst, src, 79);
+      dst[79] = 0;
+      if (strlen(src) > 79 && !fWarned) {
+         fWarned = true;
+         std::cerr << "hddm-root warning: a value of attribute \"" << fName
+                   << "\" is longer than 79 characters and is cut to 79"
+                   << " characters in the root tree" << std::endl;
+      }
+   }
+
  private:
    attribute_t(const attribute_t &src);
    attribute_t &operator=(const attribute_t &src);
@@ -94,6 +109,7 @@ class attribute_t {
  protected:
    XString fName;
    XString fType;
+   bool fWarned;
 };
 
 class int_attribute_t : public attribute_t {
@@ -315,7 +331,8 @@ class string_attribute_t : public attribute_t {
 
    string_attribute_t &operator=(const string_attribute_t &src) {
       fName = src.fName;
-      strncpy(value, src.value, 80);
+      strncpy(value, src.value, 79);
+      value[79] = 0;
       return *this;
    }
 
@@ -323,7 +340,7 @@ class string_attribute_t : public attribute_t {
       strncpy(value, "", 80);
    }
    virtual void set(char *val) {
-      strncpy(value, val, 80);
+      copy_cut(value, val);
    }
    virtual void *address() {
       return &value;
@@ -334,7 +351,7 @@ class string_attribute_t : public attribute_t {
    virtual int read(ixstream *ifx) {
       std::string val;
       *ifx >> val;
-      strncpy(value, val.c_str(), 80);
+      copy_cut(value, val.c_str());
       return (val.size() + 7) / 4 * 4;
    }
 
@@ -349,7 +366,8 @@ class anyURI_attribute_t : public attribute_t {
 
    anyURI_attribute_t &operator=(const anyURI_attribute_t &src) {
       fName = src.fName;
-      strncpy(value, src.value, 80);
+      strncpy(value, src.value, 79);
+      value[79] = 0;
       return *this;
    }
 
@@ -357,7 +375,7 @@ class anyURI_attribute_t : public attribute_t {
       strncpy(value, "", 80);
    }
    virtual void set(char *val) {
-      strncpy(value, val, 80);
+      copy_cut(value, val);
    }
    virtual void *address() {
       return &value;
@@ -368,7 +386,7 @@ class anyURI_attribute_t : public attribute_t {
    virtual int read(ixstream *ifx) {
       std::string val;
       *ifx >> val;
-      strncpy(value, val.c_str(), 80);
+      copy_cut(value, val.c_str());
       return (val.size() + 7) / 4 * 4;
    }
 
@@ -385,13 +403,14 @@ class constant_attribute_t : public attribute_t {
 
    void reset() {
       if (value)
-         delete value;
+         delete [] value;
       value = new char[4];
       strncpy(value, "", 4);
    }
    void set(const char *str) {
       if (value)
-	delete value;
+	delete [] value;
+      value = 0;
       if (!str)
 	return;
       int size = (strlen(str) + 7) / 4 * 4;
@@ -409,7 +428,7 @@ class constant_attribute_t : public attribute_t {
       return value;
    }
    virtual std::string toString() {
-      return std::string(value);
+      return std::string(value? value : "");
    }
    virtual int read(ixstream *ifx) {
       return 0;
@@ -1026,9 +1045,11 @@ void TreeMaker::build(const DOMElement* elem, element_t *parent_element,
       }
       else {
          fColumns[colS] = new constant_attribute_t(nameS);
+         // set the value first: set() reallocates the buffer whose
+         // address the branch keeps
+         ((constant_attribute_t*)fColumns[colS])->set(S(typeS));
          tree->Branch(S(nameS), fColumns[colS]->address(),
                                                 S(XString(nameS + "/C")));
-         ((constant_attribute_t*)fColumns[colS])->set(S(typeS));
       }
       columns[colS] = nameS;
       this_element->add_attribute(fColumns[colS]);

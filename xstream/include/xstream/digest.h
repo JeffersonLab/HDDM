@@ -163,6 +163,10 @@ class z_common : public common<unsigned long int> {
  */
 
 class adler32 : public z_common {
+    public:
+        adler32();
+    protected:
+        void reset_digest();
     private:
         void calculate_digest();
 };
