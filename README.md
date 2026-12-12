@@ -35,6 +35,7 @@ The documentation for HDDM consists of three parts: a description of the data mo
 
 ## Notes on the stream format
 - An element with maxOccurs="1", no attributes and no children carries only its presence, and the stream format does not store presence. A record that holds such an element is written exactly like a record without it, and the element is absent when the record is read back. Lists keep their number of entries, so only the single element is affected. hddm-cpp prints a warning naming the element when a template contains one; the template is still accepted, because minOccurs is advisory and existing models may hold such an element. The HDF5 functions of the generated library throw a std::runtime_error naming the element for such an element, since HDF5 cannot describe a compound type without members.
+- The loop test over the records of a stream is the read itself, `while (istr >> rec)`. Do not test the underlying file stream with `while (ifs.good())`: the HDDM istream reads through the stream buffer and leaves the state flags of `ifs` unchanged, so `ifs.good()` is still true after the last record and the loop does not end. Even if the flags were set at the end of the data, the body would run once more after the last record, the same trap as `while (!f.eof())` with any C++ stream.
 
 ## Dependencies
 HDDM relies on the following external open-source packages. Some must be installed on the user platform before HDDM can be built, and others are optional.
