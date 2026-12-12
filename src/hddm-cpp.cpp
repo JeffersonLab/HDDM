@@ -2905,8 +2905,10 @@ void CodeBuilder::writeClassdef(DOMElement* el)
    }
 }
 
-/* An element with no attributes and no children has no content to store,
- * only its presence (see the comment in constructGroup).
+/* An element with no stored attributes and no children has no content to
+ * store, only its presence (see the comment in constructGroup). An attribute
+ * is stored when its value in the template is the name of a data type; any
+ * other value is a fixed value, which the header holds and the data do not.
  */
 bool CodeBuilder::isEmptyElement(DOMElement* el)
 {
@@ -2919,7 +2921,14 @@ bool CodeBuilder::isEmptyElement(DOMElement* el)
    for (unsigned int n = 0; n < attrList->getLength(); n++)
    {
       XtString nameS(attrList->item(n)->getNodeName());
-      if (nameS != "minOccurs" && nameS != "maxOccurs")
+      XtString typeS(el->getAttribute(X(nameS)));
+      if (nameS == "minOccurs" || nameS == "maxOccurs")
+      {
+         continue;
+      }
+      if (typeS == "int" || typeS == "long" || typeS == "float" ||
+          typeS == "double" || typeS == "boolean" || typeS == "string" ||
+          typeS == "anyURI" || typeS == "Particle_t")
       {
          return false;
       }
@@ -2967,8 +2976,9 @@ void CodeBuilder::constructGroup(DOMElement* el)
    parentList.pop_back();
 
    /* Presence of an element is not stored by the format. A single element
-    * (maxOccurs="1") with no attributes and no children has no content, so
-    * a record that holds it is written exactly as a record without it, and
+    * (maxOccurs="1") with no stored attributes and no children has no
+    * content, so a record that holds it is written exactly as a record
+    * without it, and
     * on reading the element is absent. Lists keep their count, so only the
     * single element is affected. This is a property of the format and not
     * an error, because existing models may hold such an element: the
@@ -2982,9 +2992,10 @@ void CodeBuilder::constructGroup(DOMElement* el)
       {
          std::cerr
               << "hddm-cpp warning: element \"" << tagS << "\" has maxOccurs=1,"
-              << " no attributes and no children. The format stores only the"
-              << " content of an element, so its presence is not stored: it"
-              << " is read back as absent." << std::endl;
+              << " no stored attributes (fixed values do not count) and no"
+              << " children. The format stores only the content of an"
+              << " element, so its presence is not stored: it is read back"
+              << " as absent." << std::endl;
       }
    }
 
@@ -3861,7 +3872,7 @@ void CodeBuilder::writeClassimp(DOMElement* el)
       // HDF5 cannot describe a compound type without members, H5Tpack crashes
       cFile << "   throw std::runtime_error(\"hddm_" << classPrefix
             << "::" << tagS.simpleType() << "::hdf5Datatype - element \\\""
-            << tagS << "\\\" has no attributes and no children, "
+            << tagS << "\\\" has no stored attributes and no children, "
             << "which the HDF5 format cannot hold\");" << std::endl;
    }
    cFile << "   hid_t tid = H5Tcreate(H5T_COMPOUND, "
