@@ -35,19 +35,30 @@ class fatal_error: public std::ios::failure
             return "xstream";
         }
 
-        mutable std::string msg_;   // what() returns a pointer into this member, valid as long as the exception
+        /*!
+         * \brief the message without the module prefix
+         *
+         */
+        const char* reason() const
+        {
+            return std::ios::failure::what();
+        }
+
         virtual const char* what() const throw()
         {
             try{
-                msg_=module();
-                msg_+=":: ";
-                msg_+=(std::ios::failure::what());
-                return msg_.c_str();
+                m_what=module();
+                m_what+=":: ";
+                m_what+=(std::ios::failure::what());
+                return m_what.c_str();
             }
             catch(...){
                 return std::ios::failure::what();
             }
         }
+
+    private:
+        mutable std::string m_what; /*!< keeps what() valid after it returns */
 };
 
 #if 0

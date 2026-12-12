@@ -12,6 +12,15 @@
 
 namespace xstream{
 
+/*!
+ * \brief largest record (and largest compressed block) in bytes, 256 MiB
+ *
+ * The hddm writer refuses a larger record and the reader rejects a larger
+ * record size, so a record the writer accepts is never one the reader
+ * rejects. The compressed blocks follow the same rule.
+ */
+static const int max_record_size = 256 * 1024 * 1024;
+
 
 /*!
  * \internal
