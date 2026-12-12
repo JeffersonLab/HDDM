@@ -1314,6 +1314,7 @@ int main(int argC, char* argV[])
    " */\n"
    "\n"
    "#include <sstream>\n"
+   "#include <charconv>\n"
    "#include \"hddm_" << classPrefix << ".hpp\"\n"
    "\n"
    "#ifndef _FILE_OFFSET_BITS\n"
@@ -1339,6 +1340,16 @@ int main(int argC, char* argV[])
    "      }\n"
    "   }\n"
    "   return r;\n"
+   "}\n"
+   "\n"
+   "// float and double are written with the shortest text that reads back\n"
+   "// exactly (0.1 stays 0.1)\n"
+   "template <class T>\n"
+   "static inline std::string xml_number(T value)\n"
+   "{\n"
+   "   char buf[64];\n"
+   "   std::to_chars_result res = std::to_chars(buf, buf + sizeof(buf), value);\n"
+   "   return std::string(buf, res.ptr);\n"
    "}\n"
    "\n"
    "static int tags_match(const std::string &a, const std::string &b)\n"
@@ -3580,11 +3591,15 @@ void CodeBuilder::writeClassimp(DOMElement* el)
    {
       XtString attrS(myAttr->item(n)->getNodeName());
       XtString typeS(el->getAttribute(X(attrS)));
-      if (typeS == "int" || typeS == "long" || 
-          typeS == "float" || typeS == "double")
+      if (typeS == "int" || typeS == "long")
       {
 	     cFile << "        << \" " << attrS << "=\" << "
                << "m_" << attrS << std::endl;
+      }
+      else if (typeS == "float" || typeS == "double")
+      {
+	     cFile << "        << \" " << attrS << "=\" << "
+               << "xml_number(m_" << attrS << ")" << std::endl;
       }
       else if (typeS == "boolean")
       {
@@ -3668,7 +3683,8 @@ void CodeBuilder::writeClassimp(DOMElement* el)
       {
 	     cFile << "        << \" " << attrS << "=\" << "
                << "\"\\\"\" << "
-               << ((typeS == "string" || typeS == "anyURI")? "xml_escape(" : "(")
+               << ((typeS == "string" || typeS == "anyURI")? "xml_escape(" :
+                   (typeS == "float" || typeS == "double")? "xml_number(" : "(")
                << "get" << attrS.simpleType()
                << "()) << \"\\\"\"" << std::endl;
       }
