@@ -898,6 +898,8 @@ static inline int _hddm_Particle_t_from_PyObject(PyObject *value, Particle_t *pt
    "   ((_HDDM_ElementList*)list)->subtype = me->subtype;\n"
    "   ((_HDDM_ElementList*)list)->list = (HDDM_ElementList<HDDM_Element>*)\n"
    "    new HDDM_ElementList<HDDM_Element>(me->list->add(count, start));\n"
+   "   if (me->borrowed)  // the list of the parent itself\n"
+   "      ((_HDDM_ElementList*)list)->list->set_master(me->list);\n"
    "   ((_HDDM_ElementList*)list)->borrowed = 0;\n"
    "   ((_HDDM_ElementList*)list)->host = me->host;\n"
    "   My_INCREF(me->host);\n"
