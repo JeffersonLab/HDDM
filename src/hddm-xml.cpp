@@ -83,6 +83,7 @@
 #include <limits>
 
 #include "particleType.h"
+#include "hddm-record-reader.hpp"
 
 
 #define X(str) XString(str).unicode_str()
@@ -100,9 +101,17 @@ class XMLmaker
    XMLmaker() {};
    ~XMLmaker() {};
 
+   // writeXML collects the output of one record, commit writes it out;
+   // the one error path of the tool, fail, drops the record it was in,
+   // closes the document and stops, so that the output is well-formed
    void writeXML(const XString& s);
+   void commit();
+   [[noreturn]] void fail(const std::string& message);
    void constructXML(xstream::xdr::istream *ifx, DOMElement* el,
                      int size, int depth);
+
+ private:
+   std::string pending;
 };
 
 class istreambuffer : public std::streambuf {
@@ -340,35 +349,25 @@ int main(int argC, char* argV[])
   
    builder.writeXML(xmlPreamble);
    builder.writeXML(xmlHeader);
+   builder.commit();
 
-   int event_buffer_size;
-   char *event_buffer = new char[event_buffer_size = 1000000];
-   istreambuffer *isbuf = new istreambuffer(event_buffer,event_buffer_size);
-   xstream::xdr::istream *ifx = new xstream::xdr::istream(isbuf);
-   int integrity_check_mode = 0;
-   int compression_mode = 0;
-   // like the generated c++ istream: a decompressing streambuf always wraps
-   // the file's own streambuf, and one leftovers buffer is kept for the run
-   std::streambuf *file_sb = ifs->rdbuf();
-   std::streambuf *cmp_sb = 0;
-   int *leftovers = new int[100];
-   int sizeof_leftovers = sizeof(int[100]);
-   leftovers[0] = 0;
-   while (reqcount && ifs->good())
+   hddm_tools::record_reader reader(*ifs, !BAD_CRC_IS_ONLY_WARNING);
+   while (reqcount)
    {
       DOMNodeList* contList = rootEl->getChildNodes();
       int contLength = (int)contList->getLength();
-      int tsize;
-      ifs->read(event_buffer,4);
-      if (ifs->gcount() == 0) {
-         break;
+      try {
+         if (! reader.next())
+            break;
       }
-      else if (ifs->gcount() != 4) {
-         std::cerr << "hddm-xml error: input stream ends inside a record"
-                      " header, the last record is incomplete." << std::endl;
-         break;
+      catch (const std::exception &e) {
+         builder.fail(e.what());
       }
-      isbuf->reset();
+      --reqcount;
+      int tsize = reader.size();
+      istreambuffer isbuf(const_cast<char*>(reader.data()), tsize + 4);
+      xstream::xdr::istream xdrs(&isbuf);
+      xstream::xdr::istream *ifx = &xdrs;
       *ifx >> tsize;
 #ifdef VERBOSE_HDDM_LOGGING
       XString tnameS(rootEl->getTagName());
@@ -376,117 +375,6 @@ int main(int argC, char* argV[])
                 << " found with size " << tsize
                 << std::endl;
 #endif
-      if (tsize <= 0)
-      {
-         break;
-      }
-      else if (tsize == 1) {
-         int size, format, flags;
-         ifs->read(event_buffer+4,4);
-         *ifx >> size;
-         if (size != 8) {
-            std::cerr << "hddm-xml error: unrecognized stream modifier"
-                         " encountered, this stream is no longer readable."
-                      << std::endl;
-            break;
-         }
-         ifs->read(event_buffer+8,size);
-         *ifx >> format >> flags;
-         int compression_flags = flags & 0xf0;
-         int integrity_flags = flags & 0x0f;
-         if (compression_flags != compression_mode) {
-            if (cmp_sb != 0) {
-               ifs->rdbuf(file_sb);
-               delete cmp_sb;
-               cmp_sb = 0;
-               if (compression_flags == 0 && leftovers[0] > 0) {
-                  // the decompressor read the first bytes after its last
-                  // block into leftovers; plain records start there
-                  file_sb->pubseekoff(-leftovers[0], std::ios_base::cur,
-                                      std::ios_base::in);
-                  leftovers[0] = 0;
-               }
-            }
-            if (size == 8 && format == 0 && compression_flags == 0x10) {
-               cmp_sb = new xstream::z::istreambuf(file_sb,
-                                                   leftovers, sizeof_leftovers);
-            }
-            else if (size == 8 && format == 0 && compression_flags == 0x20) {
-               cmp_sb = new xstream::bz::istreambuf(file_sb,
-                                                    leftovers, sizeof_leftovers);
-            }
-            if (cmp_sb != 0)
-               ifs->rdbuf(cmp_sb);
-            compression_mode = compression_flags;
-         }
-         if (size == 8 && format == 0 && integrity_flags == 0x0) {
-            integrity_check_mode = 0;
-         }
-         else if (size == 8 && format == 0 && integrity_flags == 0x1) {
-            integrity_check_mode = 1;
-         }
-         else {
-            std::cerr << "hddm-xml error: unrecognized stream modifier"
-                         " encountered, this stream is no longer readable."
-                      << std::endl;
-            break;
-         }
-         continue;
-      }
-      else if (tsize > INT_MAX - 1000) {
-         std::cerr << "hddm-xml error: record size " << tsize
-                   << " is not valid, this stream is no longer readable."
-                   << std::endl;
-         break;
-      }
-      else if (tsize+4 > event_buffer_size) {
-         delete ifx;
-         delete isbuf;
-         char *new_buffer = new char[event_buffer_size = tsize+1000];
-         isbuf = new istreambuffer(new_buffer,event_buffer_size);
-         ifx = new xstream::xdr::istream(isbuf);
-         memcpy(new_buffer,event_buffer,4);
-         *ifx >> tsize;
-         delete[] event_buffer;
-         event_buffer = new_buffer;
-      }
-      ifs->read(event_buffer+4,tsize);
-      if (ifs->gcount() != tsize) {
-         std::cerr << "hddm-xml error: input stream ends inside a record"
-                      " (" << ifs->gcount() << " of " << tsize
-                   << " bytes), the last record is incomplete." << std::endl;
-         break;
-      }
-      --reqcount;
-
-      if (integrity_check_mode == 1) {
-         char crcbuf[10];
-         istreambuffer sbuf(crcbuf,10);
-         xstream::xdr::istream xstr(&sbuf);
-         unsigned int recorded_crc;
-         ifs->read(crcbuf,4);
-         xstr >> recorded_crc;
-         xstream::digest::crc32 crc;
-         std::ostream out(&crc);
-         out.write(event_buffer,tsize+4);
-         out.flush();
-         if (crc.digest() != recorded_crc) {
-#if BAD_CRC_IS_ONLY_WARNING
-            static int bad_crc_warning_needed = true;
-            char errmsg[] =
-                 "WARNING: data integrity crc check failed on input.\n";
-            if (bad_crc_warning_needed) {
-               std::cerr << errmsg << std::endl;
-               bad_crc_warning_needed = false;
-            }
-#else
-            std::cerr << "hddm-xml error: crc32 check error on input stream"
-                         " encountered, this stream is no longer readable."
-                      << std::endl;
-            break;
-#endif
-         }
-      }
 
       for (int c = 0; c < contLength; c++)
       {
@@ -499,10 +387,11 @@ int main(int argC, char* argV[])
             *ifx >> size;
             if (size > tsize) {
                XString cnameS(contEl->getTagName());
-               std::cerr << "hddm-xml : size " << size << " of top-level tag "
-                         << S(cnameS) << " exceeds the record size " << tsize
-                         << ", cannot continue." << std::endl;
-               exit(5);
+               std::ostringstream msg;
+               msg << "size " << size << " of top-level tag "
+                   << S(cnameS) << " exceeds the record size " << tsize
+                   << ", cannot continue.";
+               builder.fail(msg.str());
             }
 #ifdef VERBOSE_HDDM_LOGGING
             XString cnameS(contEl->getTagName());
@@ -529,9 +418,11 @@ int main(int argC, char* argV[])
             }
          }
       }
+      builder.commit();
    }
 
    builder.writeXML("</HDDM>\n");
+   builder.commit();
 
    if (ifs != &std::cin)
    {
@@ -545,14 +436,34 @@ int main(int argC, char* argV[])
 
 void XMLmaker::writeXML(const XString& s)
 {
-      if (xout.is_open())
-      {
-         xout << s;
-      }
-      else
-      {
-         std::cout << s;
-      }
+   pending += s;
+}
+
+void XMLmaker::commit()
+{
+   if (xout.is_open())
+   {
+      xout << pending;
+   }
+   else
+   {
+      std::cout << pending;
+   }
+   pending.clear();
+}
+
+void XMLmaker::fail(const std::string& message)
+{
+   std::cerr << "hddm-xml error: " << message << std::endl;
+   pending.clear();
+   writeXML("</HDDM>\n");
+   commit();
+   if (xout.is_open())
+   {
+      xout.close();
+   }
+   std::cout.flush();
+   exit(5);
 }
 
 /* Generate the output xml document according the DOM;
@@ -572,10 +483,11 @@ void XMLmaker::constructXML(xstream::xdr::istream *ifx,
       *ifx >> rep;
       size -= 4;
       if (rep < 0 || rep > size) {
-         std::cerr << "hddm-xml : repeat count " << rep << " of tag "
-                   << S(tagS) << " does not fit in its size " << size
-                   << ", cannot continue." << std::endl;
-         exit(5);
+         std::ostringstream msg;
+         msg << "repeat count " << rep << " of tag "
+             << S(tagS) << " does not fit in its size " << size
+             << ", cannot continue.";
+         fail(msg.str());
       }
    }
 
@@ -651,10 +563,11 @@ void XMLmaker::constructXML(xstream::xdr::istream *ifx,
             int strsize = (int)value.size();
             size -= strsize + 4 + ((strsize % 4)? 4-(strsize % 4) : 0);
             if (size < 0) {
-               std::cerr << "hddm-xml : string attribute " << S(nameS)
-                         << " of tag " << S(tagS) << " overruns its size,"
-                         << " cannot continue." << std::endl;
-               exit(5);
+               std::ostringstream msg;
+               msg << "string attribute " << S(nameS)
+                   << " of tag " << S(tagS) << " overruns its size,"
+                   << " cannot continue.";
+               fail(msg.str());
             }
             attrStr << " " << nameS << "=\"";
             for (char ch : value) {
@@ -705,11 +618,12 @@ void XMLmaker::constructXML(xstream::xdr::istream *ifx,
             size -= 4;
             if (csize > size) {
                XString cnameS(contEl->getTagName());
-               std::cerr << "hddm-xml : size " << csize << " of tag "
-                         << S(cnameS) << " exceeds the remaining size " << size
-                         << " of its parent " << S(tagS)
-                         << ", cannot continue." << std::endl;
-               exit(5);
+               std::ostringstream msg;
+               msg << "size " << csize << " of tag "
+                   << S(cnameS) << " exceeds the remaining size " << size
+                   << " of its parent " << S(tagS)
+                   << ", cannot continue.";
+               fail(msg.str());
             }
 #ifdef VERBOSE_HDDM_LOGGING
             XString cnameS(contEl->getTagName());
@@ -752,15 +666,17 @@ void XMLmaker::constructXML(xstream::xdr::istream *ifx,
       }
    }
    if (size != 0) {
-      std::cerr << "hddm-xml : size mismatch in tag " << S(tagS)
-                << ", remainder is " << size
-                << ", cannot continue." << std::endl;
-      exit(5);
+      std::ostringstream msg;
+      msg << "size mismatch in tag " << S(tagS)
+          << ", remainder is " << size
+          << ", cannot continue.";
+      fail(msg.str());
    }
    else if (explicit_repeat_count && r != rep) {
-      std::cerr << "hddm-xml : repeat count mismatch in tag " << S(tagS)
-                << ", expected " << rep << " but saw " << r
-                << ", cannot continue." << std::endl;
-      exit(5);
+      std::ostringstream msg;
+      msg << "repeat count mismatch in tag " << S(tagS)
+          << ", expected " << rep << " but saw " << r
+          << ", cannot continue.";
+      fail(msg.str());
    }
 }
