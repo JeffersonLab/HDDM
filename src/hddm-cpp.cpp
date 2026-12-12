@@ -1236,6 +1236,21 @@ int main(int argC, char* argV[])
    "      for (m_ref=0; iter != m_first_iter; ++iter, ++m_ref) {}\n"
    "   }\n"
    "\n"
+   "   // used when a record is moved: the list now belongs to the record whose\n"
+   "   // list of elements is *plist, and the end() of the old list is replaced\n"
+   "   void rehost(std::list<T*> *plist,\n"
+   "               typename std::list<T*>::iterator oldend,\n"
+   "               typename std::list<T*>::iterator newend,\n"
+   "               HDDM_Element *oldparent, HDDM_Element *newparent) {\n"
+   "      m_host_plist = plist;\n"
+   "      if ((typename std::list<T*>::iterator)m_first_iter == oldend)\n"
+   "         m_first_iter = newend;\n"
+   "      if ((typename std::list<T*>::iterator)m_last_iter == oldend)\n"
+   "         m_last_iter = newend;\n"
+   "      if (m_parent == oldparent)\n"
+   "         m_parent = newparent;\n"
+   "   }\n"
+   "\n"
    " protected:\n"
    "   std::list<T*> *m_host_plist;\n"
    "   iterator m_first_iter;\n"
@@ -2419,6 +2434,7 @@ void CodeBuilder::writeClassdef(DOMElement* el)
       hFile << "   HDDM();" << std::endl;
       hFile << "   HDDM(const HDDM &src) = delete;" << std::endl;
       hFile << "   HDDM &operator=(const HDDM &src) = delete;" << std::endl;
+      hFile << "   HDDM(HDDM &&src) noexcept;" << std::endl;
    }
    hFile << "   ~" << tagS.simpleType() << "();" << std::endl;
    hFile << "   void clear();" << std::endl;
@@ -2649,7 +2665,8 @@ void CodeBuilder::writeClassdef(DOMElement* el)
             << "   hid_t hdf5Datatype(int inmemory=0, int verbose=0);"
             << std::endl
             << "#endif" << std::endl;
-      hFile << "   friend class HDDM_ElementList<"
+      hFile << "   friend class HDDM;" << std::endl
+            << "   friend class HDDM_ElementList<"
             << tagS.simpleType() << ">;" << std::endl
             << "   friend class HDDM_ElementLink<"
             << tagS.simpleType() << ">;" << std::endl
@@ -2661,6 +2678,10 @@ void CodeBuilder::writeClassdef(DOMElement* el)
 
    hFile << "   void streamer(istream &istr);" << std::endl
          << "   void streamer(ostream &ostr);" << std::endl;
+   if (tagS != "HDDM")
+   {
+      hFile << "   void rehost(HDDM *oldhost, HDDM *newhost);" << std::endl;
+   }
 
    for (unsigned int n = 0; n < myAttr->getLength(); n++)
    {
@@ -2982,6 +3003,129 @@ void CodeBuilder::writeClassimp(DOMElement* el)
    else
    {
       hFile << std::endl << "{}" << std::endl << std::endl;
+   }
+
+   if (tagS == "HDDM")
+   {
+      // move constructor: the lists of elements move with their elements
+      // (the elements stay where they are on the heap), then every element
+      // and every list of children learns about its new record
+      parentTable_t::iterator piter;
+      hFile << "inline HDDM::HDDM(HDDM &&src) noexcept" << std::endl
+            << " : HDDM_Element()";
+      for (piter = parents.begin(); piter != parents.end(); ++piter)
+      {
+         XtString dnameS(piter->first);
+         if (dnameS != "HDDM")
+         {
+            hFile << "," << std::endl << "   m_" << dnameS
+                  << "_plist(std::move(src.m_" << dnameS << "_plist))";
+         }
+      }
+      for (citer = children[tagS].begin();
+           citer != children[tagS].end();
+           ++citer)
+      {
+         DOMElement *childEl = (DOMElement*)(*citer);
+         XtString cnameS(childEl->getTagName());
+         XtString repS(childEl->getAttribute(X("maxOccurs")));
+         int rep = (repS == "unbounded")? INT_MAX : atoi(S(repS));
+         hFile << "," << std::endl << "   m_" << cnameS
+               << ((rep > 1)? "_list" : "_link")
+               << "(src.m_" << cnameS << ((rep > 1)? "_list" : "_link") << ")";
+      }
+      hFile << std::endl
+            << "#ifdef HDF5_SUPPORT" << std::endl
+            << "   , m_hdf5_record(src.m_hdf5_record)," << std::endl
+            << "   m_hdf5_record_offset(src.m_hdf5_record_offset)," << std::endl
+            << "   m_hdf5_record_count(src.m_hdf5_record_count)," << std::endl
+            << "   m_hdf5_record_extent(src.m_hdf5_record_extent)," << std::endl
+            << "   m_hdf5_strings(std::move(src.m_hdf5_strings))" << std::endl
+            << "#endif" << std::endl
+            << "{" << std::endl
+            << "   m_host = this;" << std::endl;
+      for (citer = children[tagS].begin();
+           citer != children[tagS].end();
+           ++citer)
+      {
+         DOMElement *childEl = (DOMElement*)(*citer);
+         XtString cnameS(childEl->getTagName());
+         XtString repS(childEl->getAttribute(X("maxOccurs")));
+         int rep = (repS == "unbounded")? INT_MAX : atoi(S(repS));
+         hFile << "   m_" << cnameS << ((rep > 1)? "_list" : "_link")
+               << ".rehost(&m_" << cnameS << "_plist," << std::endl
+               << "               src.m_" << cnameS << "_plist.end(),"
+               << std::endl
+               << "               m_" << cnameS << "_plist.end(), &src, this);"
+               << std::endl;
+      }
+      for (piter = parents.begin(); piter != parents.end(); ++piter)
+      {
+         XtString dnameS(piter->first);
+         if (dnameS != "HDDM")
+         {
+            hFile << "   for (std::list<" << dnameS.simpleType()
+                  << "*>::iterator it = m_" << dnameS << "_plist.begin();"
+                  << std::endl
+                  << "        it != m_" << dnameS << "_plist.end(); ++it)"
+                  << std::endl
+                  << "   {" << std::endl
+                  << "      if (*it != 0)" << std::endl
+                  << "         (*it)->rehost(&src, this);" << std::endl
+                  << "   }" << std::endl;
+         }
+      }
+      // the moved-from record is left empty, ready to be filled again
+      for (citer = children[tagS].begin();
+           citer != children[tagS].end();
+           ++citer)
+      {
+         DOMElement *childEl = (DOMElement*)(*citer);
+         XtString cnameS(childEl->getTagName());
+         XtString repS(childEl->getAttribute(X("maxOccurs")));
+         int rep = (repS == "unbounded")? INT_MAX : atoi(S(repS));
+         hFile << "   src.m_" << cnameS << ((rep > 1)? "_list" : "_link")
+               << " = " << ((rep > 1)? cnameS.listType() : cnameS.linkType())
+               << "(&src.m_" << cnameS << "_plist," << std::endl
+               << "               src.m_" << cnameS << "_plist.end(),"
+               << std::endl
+               << "               src.m_" << cnameS << "_plist.end(), &src);"
+               << std::endl;
+      }
+      hFile << "#ifdef HDF5_SUPPORT" << std::endl
+            << "   memset(&src.m_hdf5_record, 0, sizeof(src.m_hdf5_record));"
+            << std::endl
+            << "   src.m_hdf5_record_offset = 0;" << std::endl
+            << "   src.m_hdf5_record_count = 0;" << std::endl
+            << "   src.m_hdf5_record_extent = 0;" << std::endl
+            << "   src.m_hdf5_strings.clear();" << std::endl
+            << "#endif" << std::endl
+            << "}" << std::endl << std::endl;
+   }
+   else
+   {
+      // called for every element of a record that has been moved
+      hFile << "inline void " << tagS.simpleType()
+            << "::rehost(HDDM *oldhost, HDDM *newhost) {" << std::endl
+            << "   if (m_parent == oldhost)" << std::endl
+            << "      m_parent = newhost;" << std::endl
+            << "   m_host = newhost;" << std::endl;
+      for (citer = children[tagS].begin();
+           citer != children[tagS].end();
+           ++citer)
+      {
+         DOMElement *childEl = (DOMElement*)(*citer);
+         XtString cnameS(childEl->getTagName());
+         XtString repS(childEl->getAttribute(X("maxOccurs")));
+         int rep = (repS == "unbounded")? INT_MAX : atoi(S(repS));
+         hFile << "   m_" << cnameS << ((rep > 1)? "_list" : "_link")
+               << ".rehost(&newhost->m_" << cnameS << "_plist," << std::endl
+               << "               oldhost->m_" << cnameS << "_plist.end(),"
+               << std::endl
+               << "               newhost->m_" << cnameS << "_plist.end(),"
+               << " oldhost, newhost);" << std::endl;
+      }
+      hFile << "}" << std::endl << std::endl;
    }
 
    hFile << "inline " << tagS.simpleType() << "::~"
@@ -4338,6 +4482,12 @@ void CodeBuilder::writeClassimp(DOMElement* el)
                << "inline " << cnameS.listType() << " "
                << tagS.simpleType() << "::add" << cnameS.plural().simpleType()
                << "(int count, int start) {" << std::endl
+               << "   if (m_host == 0) {" << std::endl
+               << "      throw std::runtime_error(\"hddm_" << classPrefix
+               << "::" << tagS.simpleType() << "::add"
+               << cnameS.plural().simpleType() << " error - \"" << std::endl
+               << "         \"this element is a copy and has no record to add to.\");"
+               << std::endl << "   }" << std::endl
                << "   return m_" << cnameS << "_list.add(count,start);"
                << std::endl << "}" << std::endl << std::endl
                << "inline void " << tagS.simpleType() << "::delete"
@@ -4361,6 +4511,12 @@ void CodeBuilder::writeClassimp(DOMElement* el)
                << "inline " << cnameS.listType() << " "
                << tagS.simpleType() << "::add" << cnameS.plural().simpleType()
                << "(int count, int start) {" << std::endl
+               << "   if (m_host == 0) {" << std::endl
+               << "      throw std::runtime_error(\"hddm_" << classPrefix
+               << "::" << tagS.simpleType() << "::add"
+               << cnameS.plural().simpleType() << " error - \"" << std::endl
+               << "         \"this element is a copy and has no record to add to.\");"
+               << std::endl << "   }" << std::endl
                << "   return m_" << cnameS << "_link.add(count,start);"
                << std::endl << "}" << std::endl << std::endl
                << "inline void " << tagS.simpleType() << "::delete"
