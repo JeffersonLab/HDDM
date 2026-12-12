@@ -38,11 +38,14 @@ math(EXPR count "${count}-1")
 foreach(i RANGE ${count})
    list(GET MODELS ${i} model)
    list(GET CLASSES ${i} class)
+   # the generated files are made again when the model or the generator changes
    add_custom_command(OUTPUT hddm_${class}.c
      COMMAND hddm-c ${CMAKE_CURRENT_SOURCE_DIR}/${model}.hddm
+     DEPENDS hddm-c ${CMAKE_CURRENT_SOURCE_DIR}/${model}.hddm
    )
    add_custom_command(OUTPUT hddm_${class}++.cpp
      COMMAND hddm-cpp ${CMAKE_CURRENT_SOURCE_DIR}/${model}.hddm
+     DEPENDS hddm-cpp ${CMAKE_CURRENT_SOURCE_DIR}/${model}.hddm
    )
    if(ENABLE_ISTREAM_OVER_XROOTD AND ENABLE_ISTREAM_OVER_HTTP)
        if(XROOTD_FOUND)
