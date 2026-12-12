@@ -678,6 +678,7 @@ int main(int argC, char* argV[])
    " //protected:\n"
    "   void reset_sequencer();\n"
    "   void sequencer(streamable &object);\n"
+   "   int getBytesLeft();\n"
    "   istream &operator>>(streamable &object);\n"
    "   xstream::xdr::istream *getXDRistream() {\n"
    "      return my_thread_private[threads::ID]->m_xstr;\n"
@@ -740,6 +741,8 @@ int main(int argC, char* argV[])
    "   }\n"
    "   virtual std::string toString(int /* indent=0 */) { return \"\"; }\n"
    "   virtual std::string toXML(int /* indent=0 */) { return \"\"; }\n"
+   "   static int min_wire_bytes() { return 0; }\n"
+   "   static const char *tag_name() { return \"\"; }\n"
    "   friend class HDDM_ElementList<HDDM_Element>;\n"
    " protected:\n"
    "   HDDM_Element() : m_parent(0), m_host(0), m_owner(0) {}\n"
@@ -1028,6 +1031,16 @@ int main(int argC, char* argV[])
    "      clear();\n"
    "      int size;\n"
    "      *istr.getXDRistream() >> size;\n"
+   "      // an element takes at least min_wire_bytes() bytes in the record\n"
+   "      // (none for an element with no attributes and no children)\n"
+   "      if (size < 0 || (T::min_wire_bytes() > 0 &&\n"
+   "          (int64_t)size * T::min_wire_bytes() > istr.getBytesLeft()))\n"
+   "      {\n"
+   "         throw std::runtime_error(\"hddm: repeat count \" +\n"
+   "                                  std::to_string(size) + \" of tag \" +\n"
+   "                                  T::tag_name() + \" does not fit in\"\n"
+   "                                  \" the rest of the record\");\n"
+   "      }\n"
    "      if (size) {\n"
    "         iterator iter = add(size).begin();\n"
    "         for (int n=0; n < size; ++n, ++iter) {\n"
@@ -2508,7 +2521,9 @@ void CodeBuilder::writeClassdef(DOMElement* el)
    }
 
    hFile << "   void streamer(istream &istr);" << std::endl
-         << "   void streamer(ostream &ostr);" << std::endl;
+         << "   void streamer(ostream &ostr);" << std::endl
+         << "   static int min_wire_bytes();" << std::endl
+         << "   static const char *tag_name();" << std::endl;
 
    for (unsigned int n = 0; n < myAttr->getLength(); n++)
    {
@@ -4293,6 +4308,29 @@ void CodeBuilder::writeStreamers(DOMElement* el)
       }
    }
 
+   // smallest number of bytes an element of this tag takes in a record:
+   // 4 per attribute (8 for long and double), 4 per child size word
+   int minBytes = 0;
+   for (unsigned int n = 0; n < myAttr->getLength(); n++)
+   {
+      XtString attrS(myAttr->item(n)->getNodeName());
+      XtString typeS(el->getAttribute(X(attrS)));
+      if (typeS == "long" || typeS == "double")
+         minBytes += 8;
+      else if (typeS == "int" || typeS == "float" || typeS == "boolean" ||
+               typeS == "string" || typeS == "anyURI" || typeS == "Particle_t")
+         minBytes += 4;
+   }
+   minBytes += 4 * (int)contV.size();
+   hFile << "inline int " << tagS.simpleType() << "::min_wire_bytes() {"
+         << std::endl
+         << "   return " << minBytes << ";" << std::endl
+         << "}" << std::endl << std::endl;
+   hFile << "inline const char *" << tagS.simpleType() << "::tag_name() {"
+         << std::endl
+         << "   return \"" << tagS << "\";" << std::endl
+         << "}" << std::endl << std::endl;
+
    hFile << "inline void " << tagS.simpleType() << "::streamer"
          << "(istream &istr) {" << std::endl;
    if (attrV.size()) {
@@ -4449,6 +4487,11 @@ void CodeBuilder::constructIOstreams(DOMElement* el)
    "      }\n"
    "   }\n"
    "   return *this;\n"
+   "}\n"
+   "\n"
+   "inline int istream::getBytesLeft() {\n"
+   "   MY_SETUP\n"
+   "   return MY(event_size) + 4 - (int)MY(sbuf)->tellg();\n"
    "}\n"
    "\n"
    "inline void istream::reset_sequencer() {\n"
