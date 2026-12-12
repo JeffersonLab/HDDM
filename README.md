@@ -33,6 +33,9 @@ An xml document provides a flexible means to represent such a hierarchical graph
 ## Documentation
 The documentation for HDDM consists of three parts: a description of the data modeling language used by the xml record template and the associated schema, a description of the user application interface in C++ and python that gives access to the generated data and i/o classes provided by the library, and instructions on how to use the tools through the examples provided with the package as a guide to users writing their own custom applications. All three of these have now been combined into The HDDM User's Guide. Instructions for building the HDDM tools from sources are found in the INSTALL file distributed with the sources.
 
+## Notes on the stream format
+- An element with maxOccurs="1", no attributes and no children carries only its presence, and the stream format does not store presence. A record that holds such an element is written exactly like a record without it, and the element is absent when the record is read back. Lists keep their number of entries, so only the single element is affected. hddm-cpp prints a warning naming the element when a template contains one; the template is still accepted, because minOccurs is advisory and existing models may hold such an element. The HDF5 functions of the generated library throw a std::runtime_error naming the element for such an element, since HDF5 cannot describe a compound type without members.
+
 ## Dependencies
 HDDM relies on the following external open-source packages. Some must be installed on the user platform before HDDM can be built, and others are optional.
 - gcc/g++ compiler version 4.8.5 or above : compiler must support -std=c++11 standard language features

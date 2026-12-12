@@ -2949,6 +2949,28 @@ void CodeBuilder::constructGroup(DOMElement* el)
    }
    parentList.pop_back();
 
+   /* Presence of an element is not stored by the format. A single element
+    * (maxOccurs="1") with no attributes and no children has no content, so
+    * a record that holds it is written exactly as a record without it, and
+    * on reading the element is absent. Lists keep their count, so only the
+    * single element is affected. This is a property of the format and not
+    * an error, because existing models may hold such an element: the
+    * generator warns and goes on.
+    */
+   if (tagS != "HDDM" && isEmptyElement(el))
+   {
+      XtString maxS(el->getAttribute(X("maxOccurs")));
+      int rep = (maxS == "unbounded")? INT_MAX : atoi(S(maxS));
+      if (rep < 2)
+      {
+         std::cerr
+              << "hddm-cpp warning: element \"" << tagS << "\" has maxOccurs=1,"
+              << " no attributes and no children. The format stores only the"
+              << " content of an element, so its presence is not stored: it"
+              << " is read back as absent." << std::endl;
+      }
+   }
+
    tagList.push_back(el);
 
    if (tagS == "HDDM")
