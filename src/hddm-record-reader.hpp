@@ -32,9 +32,35 @@ namespace hddm_tools {
 // their last block; when the stream switches to no compression those bytes
 // are put in the head buffer, so that they are not lost even if the input
 // cannot seek (pipes, stdin).
+//
+// It also follows the block framing of the compressed streams (a 4-byte
+// block size, then that many bytes, repeated) over the bytes it hands out. The
+// decompressors report a stream cut inside a block as a normal end of stream,
+// the framing tells whether the end came on a block boundary.
 class chained_streambuf : public std::streambuf {
  public:
-   explicit chained_streambuf(std::streambuf *src) : m_src(src), m_pos(0) {}
+   explicit chained_streambuf(std::streambuf *src)
+    : m_src(src), m_pos(0), m_framing(false), m_jammed(false), m_nprefix(0),
+      m_remaining(0), m_marker(0) {}
+
+   // marker: first byte of a block without size prefix (0x78 for z, 'B' for
+   // bz2); seed: bytes already taken from the stream that start the framing
+   void start_framing(int marker, const char *seed, size_t n) {
+      m_framing = true;
+      m_jammed = false;
+      m_nprefix = 0;
+      m_remaining = 0;
+      m_marker = marker;
+      frame(seed, n);
+   }
+
+   void stop_framing() { m_framing = false; }
+
+   // true if the bytes handed out end on a block boundary (or if the stream
+   // is not framed)
+   bool at_block_end() const {
+      return !m_framing || m_jammed || (m_nprefix == 0 && m_remaining == 0);
+   }
 
    void prepend(const char *bytes, size_t n) {
       m_head.erase(0, m_pos);
@@ -51,8 +77,17 @@ class chained_streambuf : public std::streambuf {
 
    int_type uflow() {
       if (m_pos < m_head.size())
-         return traits_type::to_int_type(m_head[m_pos++]);
-      return m_src->sbumpc();
+      {
+         char c = m_head[m_pos++];
+         frame(&c, 1);
+         return traits_type::to_int_type(c);
+      }
+      int_type c = m_src->sbumpc();
+      if (c != traits_type::eof()) {
+         char b = traits_type::to_char_type(c);
+         frame(&b, 1);
+      }
+      return c;
    }
 
    std::streamsize xsgetn(char *s, std::streamsize n) {
@@ -62,8 +97,12 @@ class chained_streambuf : public std::streambuf {
          std::memcpy(s, m_head.data() + m_pos, got);
          m_pos += got;
       }
-      if (got < n)
-         got += m_src->sgetn(s + got, n - got);
+      if (got < n) {
+         std::streamsize more = m_src->sgetn(s + got, n - got);
+         if (more > 0)
+            got += more;
+      }
+      frame(s, got);
       return got;
    }
 
@@ -77,19 +116,55 @@ class chained_streambuf : public std::streambuf {
                     std::ios_base::openmode which) {
       if (m_pos < m_head.size())
          return pos_type(off_type(-1));
+      if (off != 0 || dir != std::ios_base::cur)
+         m_framing = false;
       return m_src->pubseekoff(off, dir, which);
    }
 
    pos_type seekpos(pos_type pos, std::ios_base::openmode which) {
       if (m_pos < m_head.size())
          return pos_type(off_type(-1));
+      m_framing = false;
       return m_src->pubseekpos(pos, which);
    }
 
  private:
+   void frame(const char *p, std::streamsize n) {
+      while (m_framing && !m_jammed && n > 0) {
+         if (m_remaining > 0) {
+            std::streamsize take = std::min<std::streamsize>(n, m_remaining);
+            m_remaining -= take;
+            p += take;
+            n -= take;
+         }
+         else {
+            if (m_nprefix == 0 && ((unsigned char)*p == m_marker ||
+                                   (unsigned char)*p >= 0x80)) {
+               m_jammed = true;    // no size prefix: no framing to follow
+               return;
+            }
+            m_prefix[m_nprefix++] = *p++;
+            --n;
+            if (m_nprefix == 4) {
+               m_remaining = ((unsigned char)m_prefix[0] << 24) |
+                             ((unsigned char)m_prefix[1] << 16) |
+                             ((unsigned char)m_prefix[2] << 8) |
+                             (unsigned char)m_prefix[3];
+               m_nprefix = 0;
+            }
+         }
+      }
+   }
+
    std::streambuf *m_src;
    std::string m_head;
    size_t m_pos;
+   bool m_framing;
+   bool m_jammed;
+   int m_nprefix;
+   long long m_remaining;
+   int m_marker;
+   char m_prefix[4];
 };
 
 class record_reader {
@@ -125,6 +200,9 @@ class record_reader {
             if (m_in.bad())
                throw std::runtime_error("read error (decompression failed) "
                                         "where a record should start");
+            if (!m_chain.at_block_end())
+               throw std::runtime_error("the compressed stream ends inside a "
+                                        "block, the file is cut short");
             return false;
          }
          else if (m_in.gcount() != 4) {
@@ -213,6 +291,7 @@ class record_reader {
       if (compression != m_compression) {
          if (m_cmp != 0) {
             m_in.rdbuf(&m_chain);
+            m_chain.stop_framing();
             delete m_cmp;
             m_cmp = 0;
             if (compression == 0 && m_leftovers[0] > 0) {
@@ -222,6 +301,11 @@ class record_reader {
                m_leftovers[0] = 0;
             }
          }
+         // the bytes the old decompressor read ahead start the next block
+         if (compression != 0)
+            m_chain.start_framing(compression == 0x10? 0x78 : 'B',
+                                  (const char*)(m_leftovers + 1),
+                                  m_leftovers[0] > 0? m_leftovers[0] : 0);
          if (compression == 0x10)
             m_cmp = new xstream::z::istreambuf(&m_chain, m_leftovers,
                                                sizeof(int[100]));
