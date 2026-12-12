@@ -52,11 +52,9 @@
 namespace xstream {
 namespace bz {
 
-    // Largest compressed block accepted from the prefixed block size. A
-    // block holds one record or a few, so this is far above any real one.
-    // It is also below 0x42000000, so a size prefix never starts with the
-    // 'B' of a bz2 stream that has no prefix.
-    static const int max_block_size = 256 * 1024 * 1024;
+    // Largest compressed block accepted from the prefixed block size: the
+    // same 256 MiB rule as for a record (xstream::max_record_size).
+    static const int max_block_size = max_record_size;
 
     // The four bytes where a block size was expected are not one.
     [[noreturn]] static void bad_block_size(istreambuf *sb, int size) {
