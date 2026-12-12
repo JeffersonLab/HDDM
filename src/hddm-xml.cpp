@@ -399,22 +399,11 @@ int main(int argC, char* argV[])
                       << " found with size " << size
                       << std::endl;
 #endif
+            // minOccurs is advisory in hddm: a record without an element
+            // that has minOccurs >= 1 is valid data, nothing to report
             if (size > 0)
             {
                builder.constructXML(ifx,contEl,size,1);
-            }
-            else {
-               XString repS(contEl->getAttribute(X("minOccurs")));
-               int rep = (repS == "")? 1 : atoi(S(repS));
-               if (rep != 0) {
-                  XString conameS(contEl->getTagName());
-                  // no prompt: when the data come on stdin the answer
-                  // would be read from the data stream itself
-                  std::cerr << "hddm-xml warning: top-level tag " << S(conameS)
-                            << " found with zero size "
-                            << "inside an event with size " << tsize
-                            << std::endl;
-               }
             }
          }
       }
@@ -635,23 +624,6 @@ void XMLmaker::constructXML(xstream::xdr::istream *ifx,
                constructXML(ifx,contEl,csize,depth +1);
                size -= csize;
             }
-#ifdef VERBOSE_HDDM_LOGGING
-            else {
-               XString irepS(contEl->getAttribute(X("minOccurs")));
-               int irep = (irepS == "")? 1 : atoi(S(irepS));
-               if (irep != 0) {
-                  XString conameS(contEl->getTagName());
-                  std::cerr << "hddm-xml warning: tag " << S(conameS)
-                            << " found with zero size, "
-                            << "continue? [y/n] ";
-                  std::string ans;
-                  std::cin >> ans;
-                  if (ans[0] != 'y' && ans[0] != 'Y') {
-                     exit(5);
-                  }
-               }
-            }
-#endif
          }
       }
 
