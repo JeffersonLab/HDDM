@@ -58,8 +58,11 @@ namespace bz {
 
     // The four bytes where a block size was expected are not one.
     [[noreturn]] static void bad_block_size(istreambuf *sb, int size) {
-        std::string what = "invalid compressed block size " + std::to_string(size);
+        std::string what = "invalid compressed block size " +
+                           std::to_string(size) + " (limit " +
+                           std::to_string(max_block_size) + ")";
         fprintf(stderr, "%s\n", what.c_str());
+        sb->set_error(what);
         throw decompress_error(sb, what);
     }
 
