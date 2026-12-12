@@ -1,5 +1,9 @@
 #include <xstream/xdr.h>
+#include <xstream/common.h>
 #include <cstring>
+#include <algorithm>
+#include <stdexcept>
+#include <vector>
 
 
 /*
@@ -87,15 +91,34 @@ ostream& ostream::operator<<(double v) {
 istream& istream::operator>>(string &s) {
     uint32_t len;
     (*this) >> len;
+    s.clear();
     if (len > 0) {
-        char *line = (char*)malloc(len);
-        _sb->sgetn(line, len);
-        s = string(line, line + len);
-        free(line);
+        // a corrupt length must not allocate gigabytes or read past the data:
+        // refuse more than the record limit, and take the bytes in chunks so
+        // that memory is only used for bytes that are really there
+        if (len > static_cast<uint32_t>(max_record_size))
+            throw std::runtime_error("xdr string length " +
+                  std::to_string(len) + " is larger than the limit of " +
+                  std::to_string(max_record_size) + " bytes");
+        static const std::streamsize chunk = 1 << 20;
+        std::vector<char> line(std::min<std::streamsize>(len, chunk));
+        uint32_t left = len;
+        while (left > 0) {
+            std::streamsize want = std::min<std::streamsize>(left, chunk);
+            if (_sb->sgetn(line.data(), want) != want)
+                throw std::runtime_error("xdr string of length " +
+                      std::to_string(len) + " is cut short: the input ends"
+                      " before its last " + std::to_string(left) + " bytes");
+            s.append(line.data(), want);
+            left -= static_cast<uint32_t>(want);
+        }
 
         size_t pad = (-static_cast<int32_t>(len)) & 3;  // correct XDR padding
         char dummy[4];
-        if (pad) _sb->sgetn(dummy, pad);
+        if (pad && _sb->sgetn(dummy, pad) != static_cast<std::streamsize>(pad))
+            throw std::runtime_error("xdr string of length " +
+                  std::to_string(len) + " is cut short: the input ends"
+                  " inside its padding");
     }
     return *this;
 }
