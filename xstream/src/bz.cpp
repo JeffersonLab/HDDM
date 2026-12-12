@@ -478,6 +478,25 @@ namespace bz {
         }
     }
 
+    // A text block where a block size was expected: the header of a second
+    // file follows the last compressed block of the first one.
+    [[noreturn]] static void concatenated_files(istreambuf *sb) {
+        std::string what = "unexpected data after end of compressed stream "
+                           "(concatenated files?)";
+        fprintf(stderr, "%s\n", what.c_str());
+        throw decompress_error(sb, what);
+    }
+
+    // The input ends inside a compressed block, inside the four bytes of a
+    // block size, or before the decompressor saw the end of its stream
+    // (block_next is zero after an end of stream). The decompressor would
+    // deliver what it could and the reader would see an ordinary end of file.
+    [[noreturn]] static void truncated_input(istreambuf *sb) {
+        std::string what = "compressed stream is cut short (file truncated?)";
+        fprintf(stderr, "%s\n", what.c_str());
+        throw decompress_error(sb, what);
+    }
+
     void istreambuf::raise_error(int err){
         std::string what = error_str(err);
 
@@ -655,8 +674,15 @@ namespace bz {
                 if (read != 4) {
                     end = true;
                     MUTEX_ESCAPE
+                    if (read > 0 || block_next != 0) {
+                        truncated_input(this);
+                    }
                     return;
                 }
+            }
+            if (leftovers->buf[0] == '<') { // xml header of the next file
+                MUTEX_ESCAPE
+                concatenated_files(this);
             }
             // a bz2 stream starts with 'B' (0x42, "BZh"); any other leading
             // byte is the first byte of a big-endian block size, which is
@@ -678,12 +704,18 @@ namespace bz {
                     in.resize((size_t)block_size + 4);
                 }
                 read -= 4;
+                size_t expected = block_size;
                 if (reinit_decompressor && read > 0) {
                     std::memcpy(in.buf, leftovers->buf + 4, read);
                     read += _sb->sgetn(in.buf + read, block_size - read);
                 }
                 else {
-                    read = _sb->sgetn(in.buf, block_size - read);
+                    expected = block_size - read;
+                    read = _sb->sgetn(in.buf, expected);
+                }
+                if (read != expected) {
+                    MUTEX_ESCAPE
+                    truncated_input(this);
                 }
                 leftovers->len = (int)_sb->sgetn(leftovers->buf, 8);
                 if (leftovers->len > 4) {
@@ -707,6 +739,9 @@ namespace bz {
 
         if (0 == read) {
             end = true;
+            if (block_next != 0) {
+                truncated_input(this);
+            }
             return;
         }
 
@@ -796,12 +831,6 @@ namespace bz {
         if (BZ_STREAM_END == cret) {
             z_strm->avail_in = 0;
             block_next = 0;
-        }
-        else if (cret == BZ_DATA_ERROR && z_strm->avail_in == 0) {
-            // Ignore CRC errors at the end of stream because we may not have
-            // started decompressing at the beginning. We can rely on the CRC
-            // checks that are present within each compressed block anyway.
-            end = true;
         }
         else if (cret == BZ_DATA_ERROR && z_strm->avail_in == 4 && *buf == *head)
         {
