@@ -1360,9 +1360,11 @@ void CodeBuilder::constructReadFunc(DOMElement* topEl)
          << "   {"                                              << std::endl
          << "      fprintf(stderr,\"hddm error - \""            << std::endl
          << "      \"stream compression and/or integrity checks"
-                   " found in input stream.\\n\""               << std::endl
+                   " found in input stream %s.\\n\""            << std::endl
          << "      \"These features are not supported by the"
-                   " hddm c i/o interface.\\n\");"              << std::endl
+                   " hddm c i/o interface.\\n\","            << std::endl
+         << "      (fp->filename[0])? fp->filename :"                  << std::endl
+         << "       \"(standard input)\");"                  << std::endl
          << "      fprintf(stderr,\"You must use the c++ interface"
                    " to read this file.\\n\");"                 << std::endl
          << "      exit(9);"                                    << std::endl
@@ -1385,8 +1387,10 @@ void CodeBuilder::constructReadFunc(DOMElement* topEl)
          << "   if (fread(fp->iobuffer+4,1,size,fp->fd) != size)" << std::endl
          << "   {"                                              << std::endl
          << "      fprintf(stderr,\"hddm error - \""            << std::endl
-         << "      \"read failed on input hddm stream, \""      << std::endl
-         << "      \"cannot continue.\\n\");"                   << std::endl
+         << "      \"read failed on input hddm stream %s, \""   << std::endl
+         << "      \"cannot continue.\\n\","                  << std::endl
+         << "      (fp->filename[0])? fp->filename :"                  << std::endl
+         << "       \"(standard input)\");"                  << std::endl
          << "      exit(9);"                                    << std::endl
          << "   }"                                              << std::endl
          << "   xdr_setpos64(fp->xdrs,base);"                   << std::endl
@@ -1424,9 +1428,11 @@ void CodeBuilder::constructSkipFunc()
          << "      {"                                           << std::endl
          << "         fprintf(stderr,\"hddm error - \""         << std::endl
          << "         \"stream compression and/or integrity "
-                      "checks found in input stream.\\n\""      << std::endl
+                      "checks found in input stream %s.\\n\""   << std::endl
          << "         \"These features are not supported "
-                      "by the hddm c i/o interface.\\n\");"     << std::endl
+                      "by the hddm c i/o interface.\\n\","     << std::endl
+         << "         (fp->filename[0])? fp->filename :"                  << std::endl
+         << "          \"(standard input)\");"                  << std::endl
          << "         fprintf(stderr,\"You must use the c++ "
          <<           "interface to read this file.\\n\");"     << std::endl
          << "         exit(9);"                                 << std::endl
@@ -1448,8 +1454,10 @@ void CodeBuilder::constructSkipFunc()
          << "      if (fread(fp->iobuffer+4,1,size,fp->fd) != size)" << std::endl
          << "      {"                                           << std::endl
          << "         fprintf(stderr,\"hddm error - \""         << std::endl
-         << "         \"read failed on input hddm stream, \""   << std::endl
-         << "         \"cannot continue.\\n\");"                << std::endl
+         << "         \"read failed on input hddm stream %s, \"" << std::endl
+         << "         \"cannot continue.\\n\","               << std::endl
+         << "         (fp->filename[0])? fp->filename :"                  << std::endl
+         << "          \"(standard input)\");"                  << std::endl
          << "         exit(9);"                                 << std::endl
          << "      }"                                           << std::endl
          << "   }"                                              << std::endl
