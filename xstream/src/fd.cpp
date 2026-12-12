@@ -79,13 +79,14 @@ namespace xstream
             if (0 == nread) {
                 return eof;
             } else {
-                return static_cast<int>(*rbuf.buf);
+                return traits_type::to_int_type(*rbuf.buf);
             }
         }
 
         std::streamsize streambuf::xsgetn(char *buffer, std::streamsize n) {
             LOG("fd::streambuf::xsgetn " << n);
-            std::streamsize av = available();
+            // bytes buffered in the get area (available() is the put area)
+            std::streamsize av = egptr() - gptr();
 
             std::streamsize nread=0;
 
@@ -102,7 +103,7 @@ namespace xstream
             //copy buffered data to suplied buffer
             std::copy(beg, end, buffer);
             nread = end - beg;
-            setg(rbuf.buf, end, rbuf.buf + rbuf.size);
+            setg(rbuf.buf, end, egptr());
         
             if (need_read) {
                 nread += read(buffer + av, n - av);

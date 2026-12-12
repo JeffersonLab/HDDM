@@ -131,16 +131,16 @@
               </xsl:if>
               <xsl:if test="@maxOccurs">
                 <xsl:if test="@minOccurs">
-                  <xsl:if test="@maxOccurs &lt; minOccurs">
+                  <xsl:if test="number(@maxOccurs) &lt; number(@minOccurs)">
                     <xsl:message terminate="yes">
   Format error: value for maxOccurs must not be less than minOccurs
                     </xsl:message>
                   </xsl:if>
-                  <xsl:if test="@maxOccurs &lt; 1">
-                    <xsl:message terminate="yes">
+                </xsl:if>
+                <xsl:if test="@maxOccurs &lt; 1">
+                  <xsl:message terminate="yes">
   Format error: maxOccurs must not be less than one
-                    </xsl:message>
-                  </xsl:if>
+                  </xsl:message>
                 </xsl:if>
                 <xsl:attribute name="maxOccurs">
                   <xsl:value-of select="@maxOccurs"/>

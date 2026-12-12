@@ -167,6 +167,7 @@ class CodeBuilder
    parentList_t parentList;
    parentTable_t parents;
    parentTable_t children;
+   bool isEmptyElement(DOMElement* el);
    int element_in_list(XtString &name, parentList_t list);
 };
 
@@ -399,6 +400,7 @@ int main(int argC, char* argV[])
    "#include <atomic>\n"
    "#include <sstream>\n"
    "#include <stdexcept>\n"
+   "#include <new>\n"
    "#include <streambuf>\n"
    "#include <xstream/z.h>\n"
    "#include <xstream/bz.h>\n"
@@ -524,12 +526,13 @@ int main(int argC, char* argV[])
    "   static int getID() {\n"
    "      // protected access to the ID tls data member\n"
    "      if (ID == 0) {\n"
-   "         if (ID >= max_threads) {\n"
+   "         int newID = ++next_unique_ID;\n"
+   "         if (newID >= max_threads) {\n"
    "            throw std::runtime_error(\"hddm_" 
                                        << classPrefix << "::threads::getID - \"\n"
    "                                     \"thread count exceeds max_threads\");\n"
    "         }\n"
-   "         ID = ++next_unique_ID;\n"
+   "         ID = newID;\n"
    "      }\n"
    "      return ID;\n"
    "   }\n"
@@ -559,6 +562,11 @@ int main(int argC, char* argV[])
    "      return egptr() - gptr();\n"
    "   }\n"
    "\n"
+   "   // the data end at n bytes from the start of the buffer\n"
+   "   void set_end(std::streamsize n) {\n"
+   "      setg(eback(), gptr(), eback() + n);\n"
+   "   }\n"
+   "\n"
    "   void reset() {\n"
    "      char *gbegin = eback();\n"
    "      char *gend = egptr();\n"
@@ -568,6 +576,54 @@ int main(int argC, char* argV[])
    "   char *getbuf() {\n"
    "      return eback();\n"
    "   }\n"
+   "};\n"
+   "\n"
+   "// A streambuf that hands out a few bytes pushed back by the caller and\n"
+   "// then continues with the source streambuf. It lets the reader of a\n"
+   "// stream that cannot seek (pipe, stdin, http, xrootd) get back the bytes\n"
+   "// that a decompressor read ahead when the stream switches to no\n"
+   "// compression.\n"
+   "class resumebuf : public std::streambuf {\n"
+   " public:\n"
+   "   resumebuf(std::streambuf *src) : m_src(src) {}\n"
+   "\n"
+   "   void push_front(const char *bytes, int count) {\n"
+   "      std::string rest(gptr(), egptr() - gptr());\n"
+   "      m_lead.assign(bytes, count);\n"
+   "      m_lead += rest;\n"
+   "      char *lead = &m_lead[0];\n"
+   "      setg(lead, lead, lead + m_lead.size());\n"
+   "   }\n"
+   "\n"
+   " protected:\n"
+   "   int_type underflow() {\n"
+   "      return m_src->sgetc();\n"
+   "   }\n"
+   "\n"
+   "   int_type uflow() {\n"
+   "      return m_src->sbumpc();\n"
+   "   }\n"
+   "\n"
+   "   std::streamsize xsgetn(char *dest, std::streamsize count) {\n"
+   "      std::streamsize got = egptr() - gptr();\n"
+   "      if (got > count)\n"
+   "         got = count;\n"
+   "      if (got > 0) {\n"
+   "         std::char_traits<char>::copy(dest, gptr(), got);\n"
+   "         gbump((int)got);\n"
+   "      }\n"
+   "      if (got < count)\n"
+   "         got += m_src->sgetn(dest + got, count - got);\n"
+   "      return got;\n"
+   "   }\n"
+   "\n"
+   "   std::streamsize showmanyc() {\n"
+   "      return (egptr() - gptr()) + m_src->in_avail();\n"
+   "   }\n"
+   "\n"
+   " private:\n"
+   "   std::streambuf *m_src;\n"
+   "   std::string m_lead;\n"
    "};\n"
    "\n"
    "class ostreambuffer : public std::streambuf {\n"
@@ -659,6 +715,14 @@ int main(int argC, char* argV[])
    "\n"
    "typedef std::vector<codon> chromosome;\n"
    "\n"
+   "/* The loop test over the records of a stream is the read itself:\n"
+   " *    while (istr >> rec) {...}\n"
+   " * Do not test the underlying stream with while (ifs.good()). This istream\n"
+   " * reads through the stream buffer of ifs and leaves the state flags of\n"
+   " * ifs unchanged, so ifs.good() is still true after the last record and\n"
+   " * the loop does not end. Even if the flags were set at the end of the\n"
+   " * data, the body would run once more after the last record, the same\n"
+   " * trap as while (!f.eof()) with any C++ stream. */\n"
    "class istream {\n"
    " public:\n"
    "   istream(std::istream &src);\n"
@@ -677,6 +741,7 @@ int main(int argC, char* argV[])
    " //protected:\n"
    "   void reset_sequencer();\n"
    "   void sequencer(streamable &object);\n"
+   "   int getBytesLeft();\n"
    "   istream &operator>>(streamable &object);\n"
    "   xstream::xdr::istream *getXDRistream() {\n"
    "      return my_thread_private[threads::ID]->m_xstr;\n"
@@ -693,10 +758,14 @@ int main(int argC, char* argV[])
    "   void update_streambufs();\n"
    "   void lock_streambufs();\n"
    "   void unlock_streambufs();\n"
+   "   std::string decompress_reason();\n"
+   "   [[noreturn]] void read_failed(const char *what);\n"
    "   std::istream &m_istr;\n"
    "   std::atomic<int> m_status_bits;\n"
    "   pthread_mutex_t m_streambuf_mutex;\n"
    "   int m_leftovers[100];\n"
+   "   resumebuf *m_resume;\n"
+   "   std::streambuf *raw_streambuf();\n"
    "\n"
    "   typedef struct {\n"
    "      codon m_genome;\n"
@@ -729,7 +798,14 @@ int main(int argC, char* argV[])
    "\n"
    "class HDDM_Element: public streamable {\n"
    " public:\n"
-   "   virtual ~HDDM_Element() = default;\n"
+   "   virtual ~HDDM_Element() {\n"
+   "      if (s_destroy_hook != 0)\n"
+   "         (*s_destroy_hook)(this);\n"
+   "   }\n"
+   "   // called by the destructor of every element, null unless the python\n"
+   "   // module is loaded, where it invalidates the python wrappers of the\n"
+   "   // element that is being deleted\n"
+   "   static void (*s_destroy_hook)(HDDM_Element *elem);\n"
    "   virtual void clear() {}\n"
    "   virtual const void *getAttribute(const std::string &name,\n"
    "                                    hddm_type *atype=0) const {\n"
@@ -739,6 +815,8 @@ int main(int argC, char* argV[])
    "   }\n"
    "   virtual std::string toString(int /* indent=0 */) { return \"\"; }\n"
    "   virtual std::string toXML(int /* indent=0 */) { return \"\"; }\n"
+   "   static int min_wire_bytes() { return 0; }\n"
+   "   static const char *tag_name() { return \"\"; }\n"
    "   friend class HDDM_ElementList<HDDM_Element>;\n"
    " protected:\n"
    "   HDDM_Element() : m_parent(0), m_host(0), m_owner(0) {}\n"
@@ -749,7 +827,7 @@ int main(int argC, char* argV[])
    "   {}\n"
    "   HDDM_Element(const HDDM_Element &src)\n"
    "    : m_parent(src.m_parent),\n"
-   "      m_host(src.m_host),\n"
+   "      m_host(0),\n"
    "      m_owner(0)\n"
    "   {}\n"
    "   HDDM_Element *m_parent;\n"
@@ -912,7 +990,7 @@ int main(int argC, char* argV[])
    "         if (offset > 0) {\n"
    "            for (int i=0; i<offset; ++i, --(*this)) {}\n"
    "         }\n"
-   "         else if (offset > 0) {\n"
+   "         else if (offset < 0) {\n"
    "            for (int i=0; i>offset; --i, ++(*this)) {}\n"
    "         }\n"
    "         return *this;\n"
@@ -933,7 +1011,7 @@ int main(int argC, char* argV[])
    "            return 0;\n"
    "         }\n"
    "         const_iterator iter2(iter);\n"
-   "         for (int n=1; n < m_size; ++n) {\n"
+   "         for (int n=1; n < INT_MAX; ++n) {\n"
    "            if (++iter == *this) {\n"
    "               return n;\n"
    "            }\n"
@@ -941,7 +1019,7 @@ int main(int argC, char* argV[])
    "               return -n;\n"
    "            }\n"
    "         }\n"
-   "         return m_size;\n"
+   "         return INT_MAX;\n"
    "      }\n"
    "      void *address() const {\n"
    "         return &*(typename std::list<T*>::iterator)(*this);\n"
@@ -1027,6 +1105,16 @@ int main(int argC, char* argV[])
    "      clear();\n"
    "      int size;\n"
    "      *istr.getXDRistream() >> size;\n"
+   "      // an element takes at least min_wire_bytes() bytes in the record\n"
+   "      // (none for an element with no attributes and no children)\n"
+   "      if (size < 0 || (T::min_wire_bytes() > 0 &&\n"
+   "          (int64_t)size * T::min_wire_bytes() > istr.getBytesLeft()))\n"
+   "      {\n"
+   "         throw std::runtime_error(\"hddm: repeat count \" +\n"
+   "                                  std::to_string(size) + \" of tag \" +\n"
+   "                                  T::tag_name() + \" does not fit in\"\n"
+   "                                  \" the rest of the record\");\n"
+   "      }\n"
    "      if (size) {\n"
    "         iterator iter = add(size).begin();\n"
    "         for (int n=0; n < size; ++n, ++iter) {\n"
@@ -1135,8 +1223,8 @@ int main(int argC, char* argV[])
    "      count = (count == -1)? m_size - start : count;\n"
    "      assert(start >= 0 && count > 0 && start + count <= m_size);\n"
    "      if (count == m_size) {\n"
-   "         m_first_iter = m_host_plist->erase(m_first_iter,++m_last_iter);\n"
-   "         m_last_iter = m_first_iter;\n"
+   "         m_host_plist->erase(m_first_iter,++m_last_iter);\n"
+   "         m_first_iter = m_last_iter = m_host_plist->end();\n"
    "         m_size = 0;\n"
    "         return m_first_iter;\n"
    "      }\n"
@@ -1183,6 +1271,21 @@ int main(int argC, char* argV[])
    "   void deflate() {\n"
    "      iterator iter = m_host_plist->begin();\n"
    "      for (m_ref=0; iter != m_first_iter; ++iter, ++m_ref) {}\n"
+   "   }\n"
+   "\n"
+   "   // used when a record is moved: the list now belongs to the record whose\n"
+   "   // list of elements is *plist, and the end() of the old list is replaced\n"
+   "   void rehost(std::list<T*> *plist,\n"
+   "               typename std::list<T*>::iterator oldend,\n"
+   "               typename std::list<T*>::iterator newend,\n"
+   "               HDDM_Element *oldparent, HDDM_Element *newparent) {\n"
+   "      m_host_plist = plist;\n"
+   "      if ((typename std::list<T*>::iterator)m_first_iter == oldend)\n"
+   "         m_first_iter = newend;\n"
+   "      if ((typename std::list<T*>::iterator)m_last_iter == oldend)\n"
+   "         m_last_iter = newend;\n"
+   "      if (m_parent == oldparent)\n"
+   "         m_parent = newparent;\n"
    "   }\n"
    "\n"
    " protected:\n"
@@ -1248,6 +1351,7 @@ int main(int argC, char* argV[])
    " */\n"
    "\n"
    "#include <sstream>\n"
+   "#include <charconv>\n"
    "#include \"hddm_" << classPrefix << ".hpp\"\n"
    "\n"
    "#ifndef _FILE_OFFSET_BITS\n"
@@ -1259,6 +1363,60 @@ int main(int argC, char* argV[])
    "\n"
    "std::atomic<int> threads::next_unique_ID(0);\n"
    "thread_local int threads::ID(0);\n"
+   "\n"
+   "// The same escape set as the hddm-xml tool: & < > \" and the characters tab,\n"
+   "// newline and carriage return, which a parser would turn into spaces. A\n"
+   "// value that XML 1.0 cannot hold (a control character other than those\n"
+   "// three, or text that is not valid UTF-8) is an error. This function is\n"
+   "// a copy of the one in hddm-xml.cpp: the generated code stands alone.\n"
+   "static inline std::string xml_escape(const std::string &s)\n"
+   "{\n"
+   "   std::string r;\n"
+   "   size_t n = s.size();\n"
+   "   for (size_t i=0; i < n; ) {\n"
+   "      unsigned char c = s[i];\n"
+   "      int len = (c < 0x80)? 1 : (c >= 0xc2 && c <= 0xdf)? 2 :\n"
+   "                (c >= 0xe0 && c <= 0xef)? 3 : (c >= 0xf0 && c <= 0xf4)? 4 : 0;\n"
+   "      unsigned int cp = (len == 1)? c : (len == 2)? c & 0x1f :\n"
+   "                        (len == 3)? c & 0x0f : c & 0x07;\n"
+   "      for (int k=1; k < len; ++k) {\n"
+   "         if (i + k >= n || ((unsigned char)s[i+k] & 0xc0) != 0x80) {\n"
+   "            len = 0;\n"
+   "            break;\n"
+   "         }\n"
+   "         cp = (cp << 6) | ((unsigned char)s[i+k] & 0x3f);\n"
+   "      }\n"
+   "      if (len == 0 || (len == 3 && (cp < 0x800 || (cp >= 0xd800 && cp <= 0xdfff))) ||\n"
+   "          (len == 4 && (cp < 0x10000 || cp > 0x10ffff)) || cp == 0xfffe || cp == 0xffff ||\n"
+   "          (c < 0x20 && c != 0x09 && c != 0x0a && c != 0x0d))\n"
+   "      {\n"
+   "         throw std::runtime_error(\"hddm_" << classPrefix << "::toXML error - \"\n"
+   "                                  \"a string attribute holds a character that xml 1.0 cannot represent.\");\n"
+   "      }\n"
+   "      switch (c) {\n"
+   "         case '&': r += \"&amp;\"; break;\n"
+   "         case '<': r += \"&lt;\"; break;\n"
+   "         case '>': r += \"&gt;\"; break;\n"
+   "         case '\"': r += \"&quot;\"; break;\n"
+   "         case 0x0a: r += \"&#10;\"; break;\n"
+   "         case 0x0d: r += \"&#13;\"; break;\n"
+   "         case 0x09: r += \"&#9;\"; break;\n"
+   "         default: r.append(s, i, len);\n"
+   "      }\n"
+   "      i += len;\n"
+   "   }\n"
+   "   return r;\n"
+   "}\n"
+   "\n"
+   "// float and double are written with the shortest text that reads back\n"
+   "// exactly (0.1 stays 0.1)\n"
+   "template <class T>\n"
+   "static inline std::string xml_number(T value)\n"
+   "{\n"
+   "   char buf[64];\n"
+   "   std::to_chars_result res = std::to_chars(buf, buf + sizeof(buf), value);\n"
+   "   return std::string(buf, res.ptr);\n"
+   "}\n"
    "\n"
    "static int tags_match(const std::string &a, const std::string &b)\n"
    "{\n"
@@ -1344,6 +1502,7 @@ int main(int argC, char* argV[])
    "      my_thread_private[i] = 0;\n"
    "   }\n"
    "   m_leftovers[0] = 0;\n"
+   "   m_resume = 0;\n"
    "   init_private_data();\n"
    "}\n"
    "\n"
@@ -1364,6 +1523,7 @@ int main(int argC, char* argV[])
    "         delete my_private;\n"
    "      }\n"
    "   }\n"
+   "   delete m_resume;\n"
    "}\n"
    "\n"
    "void istream::init_private_data() {\n"
@@ -1441,25 +1601,61 @@ int main(int argC, char* argV[])
    "   }\n"
    "}\n"
    "\n" 
+   "std::streambuf *istream::raw_streambuf() {\n"
+   "   return (m_resume != 0)? (std::streambuf*)m_resume : m_istr.rdbuf();\n"
+   "}\n"
+   "\n"
    "void istream::configure_streambufs() {\n"
    "   MY_SETUP\n"
    "   int oldcmp = MY(status_bits) & k_bits_compression;\n"
    "   int newcmp = (int)m_status_bits & k_bits_compression;\n"
    "   if (oldcmp != newcmp) {\n"
+   "      // while the streambufs change this thread holds the mutex itself\n"
+   "      bool took_mutex = false;\n"
+   "      if ((MY(mutex_lock) == 2 || MY(mutex_lock) == 3) && MY(xcmp) != 0) {\n"
+   "         if (MY(mutex_lock) == 2)\n"
+   "            ((xstream::z::istreambuf*)MY(xcmp))->set_streambuf_mutex(0);\n"
+   "         else\n"
+   "            ((xstream::bz::istreambuf*)MY(xcmp))->set_streambuf_mutex(0);\n"
+   "         pthread_mutex_lock(&m_streambuf_mutex);\n"
+   "         MY(mutex_lock) = 1;\n"
+   "         took_mutex = true;\n"
+   "      }\n"
    "      if (oldcmp != k_no_compression) {\n"
-   "         MY(istr)->rdbuf(m_istr.rdbuf());\n"
+   "         MY(istr)->rdbuf(raw_streambuf());\n"
    "         delete MY(xcmp);\n"
    "         MY(xcmp) = 0;\n"
+   "         if (newcmp == k_no_compression && m_leftovers[0] > 0) {\n"
+   "            // give back the bytes the decompressor read ahead\n"
+   "            if ((MY(status_bits) & k_can_reposition) == 0) {\n"
+   "               throw std::runtime_error(\"hddm_"
+                 << classPrefix << "::istream::configure_streambufs error - \"\n"
+   "                                  \"old-format hddm input file cannot switch to no compression.\");\n"
+   "            }\n"
+   "            std::streambuf *raw = raw_streambuf();\n"
+   "            if (raw->pubseekoff(-m_leftovers[0], std::ios_base::cur,\n"
+   "                                std::ios_base::in) == std::streampos(-1))\n"
+   "            {\n"
+   "               // the input cannot seek (pipe, stdin, http, xrootd): the\n"
+   "               // plain reader takes the bytes from a buffer instead\n"
+   "               if (m_resume == 0) {\n"
+   "                  m_resume = new resumebuf(m_istr.rdbuf());\n"
+   "               }\n"
+   "               m_resume->push_front((const char*)&m_leftovers[1], m_leftovers[0]);\n"
+   "               MY(istr)->rdbuf(m_resume);\n"
+   "            }\n"
+   "            m_leftovers[0] = 0;\n"
+   "         }\n"
    "      }\n"
    "      if (newcmp == k_z_compression) {\n"
    "         //std::cerr << \"input switched on z compression\" << std::endl;\n"
-   "         MY(xcmp) = new xstream::z::istreambuf(m_istr.rdbuf(), m_leftovers,\n"
+   "         MY(xcmp) = new xstream::z::istreambuf(raw_streambuf(), m_leftovers,\n"
    "                                                        sizeof(m_leftovers));\n"
    "         MY(istr)->rdbuf(MY(xcmp));\n"
    "      }\n"
    "      else if (newcmp == k_bz2_compression) {\n"
    "         //std::cerr << \"input switched on bz2 compression\" << std::endl;\n"
-   "         MY(xcmp) = new xstream::bz::istreambuf(m_istr.rdbuf(), m_leftovers,\n"
+   "         MY(xcmp) = new xstream::bz::istreambuf(raw_streambuf(), m_leftovers,\n"
    "                                                         sizeof(m_leftovers));\n"
    "         MY(istr)->rdbuf(MY(xcmp));\n"
    "      }\n"
@@ -1467,6 +1663,19 @@ int main(int argC, char* argV[])
    "         throw std::runtime_error(\"hddm_"
                  << classPrefix << "::istream::configure_streambufs error - \"\n"
    "                                  \"unrecognized compression flag requested.\");\n"
+   "      }\n"
+   "      // the lock taken on the old streambuf moves to the new one\n"
+   "      if (took_mutex) {\n"
+   "         if (newcmp == k_z_compression) {\n"
+   "            ((xstream::z::istreambuf*)MY(xcmp))->set_streambuf_mutex(&m_streambuf_mutex);\n"
+   "            MY(mutex_lock) = 2;\n"
+   "            pthread_mutex_unlock(&m_streambuf_mutex);\n"
+   "         }\n"
+   "         else if (newcmp == k_bz2_compression) {\n"
+   "            ((xstream::bz::istreambuf*)MY(xcmp))->set_streambuf_mutex(&m_streambuf_mutex);\n"
+   "            MY(mutex_lock) = 3;\n"
+   "            pthread_mutex_unlock(&m_streambuf_mutex);\n"
+   "         }\n"
    "      }\n"
    "   }\n"
    "   MY(status_bits) = m_status_bits;\n"
@@ -1483,6 +1692,9 @@ int main(int argC, char* argV[])
    "   if ((MY(status_bits) & k_bits_compression) == k_no_compression) {\n"
    "      pthread_mutex_lock(&m_streambuf_mutex);\n"
    "      MY(mutex_lock) = 1;\n"
+   "      if (m_resume != 0 && MY(istr)->rdbuf() != m_resume) {\n"
+   "         MY(istr)->rdbuf(m_resume);\n"
+   "      }\n"
    "   }\n"
    "   else if ((MY(status_bits) & k_bits_compression) == k_z_compression) {\n"
    "      ((xstream::z::istreambuf*)MY(xcmp))->set_streambuf_mutex(&m_streambuf_mutex);\n"
@@ -1508,10 +1720,12 @@ int main(int argC, char* argV[])
    "      pthread_mutex_unlock(&m_streambuf_mutex);\n"
    "   }\n"
    "   else if (MY(mutex_lock) == 2) {\n"
-   "      ((xstream::z::istreambuf*)MY(xcmp))->set_streambuf_mutex(0);\n"
+   "      if (MY(xcmp) != 0)\n"
+   "         ((xstream::z::istreambuf*)MY(xcmp))->set_streambuf_mutex(0);\n"
    "   }\n"
    "   else if (MY(mutex_lock) == 3) {\n"
-   "      ((xstream::bz::istreambuf*)MY(xcmp))->set_streambuf_mutex(0);\n"
+   "      if (MY(xcmp) != 0)\n"
+   "         ((xstream::bz::istreambuf*)MY(xcmp))->set_streambuf_mutex(0);\n"
    "   }\n"
    "   MY(mutex_lock) = 0;\n"
    "}\n"
@@ -1530,6 +1744,9 @@ int main(int argC, char* argV[])
    "               MY(bytes_read) += MY(istr)->gcount();\n"
    "               if (!MY(istr)->good()) {\n"
    "                  unlock_streambufs();\n"
+   "                  if (MY(istr)->bad() || decompress_reason().size() > 0) {\n"
+   "                     read_failed(\" decompression error on input!\");\n"
+   "                  }\n"
    "                  MY(hit_eof) = 1;\n"
    "                  return *this;\n"
    "               }\n"
@@ -1574,25 +1791,28 @@ int main(int argC, char* argV[])
    "         }\n"
    "         MY(hit_eof) = 0;\n"
    "         MY(sbuf)->reset();\n"
+   "         MY(sbuf)->set_end(MY(event_buffer_size));\n"
    "         *MY(xstr) >> MY(event_size);\n"
    "         if (MY(event_size) == 1) {\n"
    "            MY(istr)->read(MY(event_buffer)+4,4);\n"
    "            MY(bytes_read) += MY(istr)->gcount();\n"
    "            if (!MY(istr)->good()) {\n"
    "               unlock_streambufs();\n"
-   "               throw std::runtime_error(\"hddm_"
-                      << classPrefix << "::istream::operator>> error -\"\n"
-   "                                        \" read error on token input!\");\n"
+   "               read_failed(\" read error on token input!\");\n"
    "            }\n"
    "            int size;\n"
    "            *MY(xstr) >> size;\n"
+   "            if (size < 8 || size > MY(event_buffer_size) - 8) {\n"
+   "               unlock_streambufs();\n"
+   "               throw std::runtime_error(\"hddm_"
+                << classPrefix << "::istream::operator>> error -\"\n"
+   "                                        \" invalid token size on input!\");\n"
+   "            }\n"
    "            MY(istr)->read(MY(event_buffer)+8,size);\n"
    "            MY(bytes_read) += MY(istr)->gcount();\n"
    "            if (!MY(istr)->good()) {\n"
    "               unlock_streambufs();\n"
-   "               throw std::runtime_error(\"hddm_"
-                           << classPrefix << "::istream::operator>> error -\"\n"
-   "                                        \" read error on token input!\");\n"
+   "               read_failed(\" read error on token input!\");\n"
    "            }\n"
    "            int format, flags;\n"
    "            *MY(xstr) >> format >> flags;\n"
@@ -1606,10 +1826,33 @@ int main(int argC, char* argV[])
    "            MY(event_size) = 0;\n"
    "         }\n"
    "      }\n"
+   "      if (MY(event_size) < 0 ||\n"
+   "          MY(event_size) > xstream::max_record_size) {\n"
+   "         int bad_size = MY(event_size);\n"
+   "         unlock_streambufs();\n"
+   "         throw std::runtime_error(\"hddm_"
+                << classPrefix << "::istream::operator>> error -\"\n"
+   "                                  \" invalid record size \" +\n"
+   "                                  std::to_string(bad_size) + \n"
+   "                                  \" on input (limit \" +\n"
+   "                                  std::to_string(xstream::max_record_size) +\n"
+   "                                  \")!\");\n"
+   "      }\n"
    "      if (MY(event_size)+8 > MY(event_buffer_size)) {\n"
+   "         // allocate before releasing anything: a failed new must not\n"
+   "         // leave xstr, sbuf or event_buffer_size pointing at freed state\n"
+   "         int newsize = MY(event_size)+1000;\n"
+   "         char *newbuf = new (std::nothrow) char[newsize];\n"
+   "         if (newbuf == 0) {\n"
+   "            unlock_streambufs();\n"
+   "            throw std::runtime_error(\"hddm_"
+                << classPrefix << "::istream::operator>> error -\"\n"
+   "                                  \" cannot allocate a buffer for the\"\n"
+   "                                  \" record size on input!\");\n"
+   "         }\n"
    "         delete MY(xstr);\n"
    "         delete MY(sbuf);\n"
-   "         char *newbuf = new char[MY(event_buffer_size) = MY(event_size)+1000];\n"
+   "         MY(event_buffer_size) = newsize;\n"
    "         MY(sbuf) = new istreambuffer(newbuf, MY(event_buffer_size));\n"
    "         MY(xstr) = new xstream::xdr::istream(MY(sbuf));\n"
    "         memcpy(newbuf,MY(event_buffer),4);\n"
@@ -1621,9 +1864,7 @@ int main(int argC, char* argV[])
    "      MY(records_read)++;\n"
    "      if (!MY(istr)->good()) {\n"
    "         unlock_streambufs();\n"
-   "         throw std::runtime_error(\"hddm_"
-                    << classPrefix << "::istream::operator>> error -\"\n"
-   "                                  \" read error in mid-record!\");\n"
+   "         read_failed(\" read error in mid-record!\");\n"
    "      }\n"
    "      if ((MY(status_bits) & k_crc32_integrity) != 0) {\n"
    "         unsigned int recorded_crc;\n"
@@ -1632,6 +1873,10 @@ int main(int argC, char* argV[])
    "         xstream::xdr::istream xstr(&sbuf);\n"
    "         MY(istr)->read(crcbuf,4);\n"
    "         MY(bytes_read) += MY(istr)->gcount();\n"
+   "         if (!MY(istr)->good()) {\n"
+   "            unlock_streambufs();\n"
+   "            read_failed(\" read error on crc input!\");\n"
+   "         }\n"
    "         xstr >> recorded_crc;\n"
    "         xstream::digest::crc32 crc;\n"
    "         std::ostream out(&crc);\n"
@@ -1645,10 +1890,10 @@ int main(int argC, char* argV[])
    "               std::cerr << errmsg << std::endl;\n"
    "               MY(status_bits) |= 0x02;\n"
    "            }\n"
-   "            //unlock_streambufs();\n"
-   "            //throw std::runtime_error(\"hddm_"
+   "            unlock_streambufs();\n"
+   "            throw std::runtime_error(\"hddm_"
                         << classPrefix << "::istream::operator>> error -\"\n"
-   "            //                 \" crc check error on input stream!\");\n"
+   "                             \" crc check error on input stream!\");\n"
    "         }\n"
    "      }\n"
    "      unlock_streambufs();\n"
@@ -1660,6 +1905,7 @@ int main(int argC, char* argV[])
    "      }\n"
    "   }\n"
    "   MY(sbuf)->reset();\n"
+   "   MY(sbuf)->set_end(MY(event_size) + 4);\n"
    "   MY(sequencing) = 0;\n"
    "   MY(codon) = &MY(genome);\n"
    "   record.clear();\n"
@@ -1779,9 +2025,29 @@ int main(int argC, char* argV[])
    "\n" 
    "streamposition ostream::getPosition() {\n"
    "   MY_SETUP\n"
+   "   if (MY(records_written) == 0) {\n"
+   "      // nothing written yet: last_start/last_offset still hold 0,\n"
+   "      // which setPosition takes as 'do not move'; report where the\n"
+   "      // first record will start\n"
+   "      lock_streambufs();\n"
+   "      update_streambufs();\n"
+   "      if (MY(status_bits) & k_bz2_compression) {\n"
+   "         MY(last_start) = ((xstream::bz::ostreambuf*)MY(xcmp))->get_block_start();\n"
+   "         MY(last_offset) = ((xstream::bz::ostreambuf*)MY(xcmp))->get_block_offset();\n"
+   "      }\n"
+   "      else if (MY(status_bits) & k_z_compression) {\n"
+   "         MY(last_start) = ((xstream::z::ostreambuf*)MY(xcmp))->get_block_start();\n"
+   "         MY(last_offset) = ((xstream::z::ostreambuf*)MY(xcmp))->get_block_offset();\n"
+   "      }\n"
+   "      else {\n"
+   "         MY(last_start) = m_ostr.tellp();\n"
+   "         MY(last_offset) = 0;\n"
+   "      }\n"
+   "      unlock_streambufs();\n"
+   "   }\n"
    "   streamposition pos;\n"
    "   pos.block_start = MY(last_start);\n"
-   "   pos.block_start = MY(last_offset);\n"
+   "   pos.block_offset = MY(last_offset);\n"
    "   pos.block_status = MY(status_bits);\n"
    "   return pos;\n"
    "}\n"
@@ -1798,6 +2064,17 @@ int main(int argC, char* argV[])
    "   int oldcmp = MY(status_bits) & k_bits_compression;\n"
    "   int newcmp = (int)m_status_bits & k_bits_compression;\n"
    "   if (oldcmp != newcmp) {\n"
+   "      // while the streambufs change this thread holds the mutex itself\n"
+   "      bool took_mutex = false;\n"
+   "      if ((MY(mutex_lock) == 2 || MY(mutex_lock) == 3) && MY(xcmp) != 0) {\n"
+   "         if (MY(mutex_lock) == 2)\n"
+   "            ((xstream::z::ostreambuf*)MY(xcmp))->set_streambuf_mutex(0);\n"
+   "         else\n"
+   "            ((xstream::bz::ostreambuf*)MY(xcmp))->set_streambuf_mutex(0);\n"
+   "         pthread_mutex_lock(&m_streambuf_mutex);\n"
+   "         MY(mutex_lock) = 1;\n"
+   "         took_mutex = true;\n"
+   "      }\n"
    "      if (oldcmp != k_no_compression) {\n"
    "         MY(ostr)->rdbuf(m_ostr.rdbuf());\n"
    "         delete MY(xcmp);\n"
@@ -1817,6 +2094,19 @@ int main(int argC, char* argV[])
    "         throw std::runtime_error(\"hddm_"
                       << classPrefix << "::ostream::configure_streambufs error - \"\n"
    "                                  \"unrecognized compression flag requested.\");\n"
+   "      }\n"
+   "      // the lock taken on the old streambuf moves to the new one\n"
+   "      if (took_mutex) {\n"
+   "         if (newcmp == k_z_compression) {\n"
+   "            ((xstream::z::ostreambuf*)MY(xcmp))->set_streambuf_mutex(&m_streambuf_mutex);\n"
+   "            MY(mutex_lock) = 2;\n"
+   "            pthread_mutex_unlock(&m_streambuf_mutex);\n"
+   "         }\n"
+   "         else if (newcmp == k_bz2_compression) {\n"
+   "            ((xstream::bz::ostreambuf*)MY(xcmp))->set_streambuf_mutex(&m_streambuf_mutex);\n"
+   "            MY(mutex_lock) = 3;\n"
+   "            pthread_mutex_unlock(&m_streambuf_mutex);\n"
+   "         }\n"
    "      }\n"
    "   }\n"
    "   MY(status_bits) = m_status_bits;\n"
@@ -1858,10 +2148,12 @@ int main(int argC, char* argV[])
    "      pthread_mutex_unlock(&m_streambuf_mutex);\n"
    "   }\n"
    "   else if (MY(mutex_lock) == 2) {\n"
-   "      ((xstream::z::ostreambuf*)MY(xcmp))->set_streambuf_mutex(0);\n"
+   "      if (MY(xcmp) != 0)\n"
+   "         ((xstream::z::ostreambuf*)MY(xcmp))->set_streambuf_mutex(0);\n"
    "   }\n"
    "   else if (MY(mutex_lock) == 3) {\n"
-   "      ((xstream::bz::ostreambuf*)MY(xcmp))->set_streambuf_mutex(0);\n"
+   "      if (MY(xcmp) != 0)\n"
+   "         ((xstream::bz::ostreambuf*)MY(xcmp))->set_streambuf_mutex(0);\n"
    "   }\n"
    "   MY(mutex_lock) = 0;\n"
    "}\n"
@@ -2018,6 +2310,8 @@ int main(int argC, char* argV[])
    "   return chrom;\n"
    "}\n"
    "\n"
+   "void (*HDDM_Element::s_destroy_hook)(HDDM_Element *elem) = 0;\n"
+   "\n"
    "#ifdef HDF5_SUPPORT\n"
    "std::map<std::string, hid_t> HDDM::s_hdf5_datatype;\n"
    "std::map<std::string, hid_t> HDDM::s_hdf5_memorytype;\n"
@@ -2040,7 +2334,7 @@ XtString XtString::plural()
    {
       p.replace(len-3,3,"ta");
    }
-   else if (len > 1 && p.substr(len-3,3) == "ies")
+   else if (len > 2 && p.substr(len-3,3) == "ies")
    {
       p.replace(len-3,3,"iesList");
    }
@@ -2232,6 +2526,9 @@ void CodeBuilder::writeClassdef(DOMElement* el)
          << " public:" << std::endl;
    if (tagS == "HDDM") {
       hFile << "   HDDM();" << std::endl;
+      hFile << "   HDDM(const HDDM &src) = delete;" << std::endl;
+      hFile << "   HDDM &operator=(const HDDM &src) = delete;" << std::endl;
+      hFile << "   HDDM(HDDM &&src) noexcept;" << std::endl;
    }
    hFile << "   ~" << tagS.simpleType() << "();" << std::endl;
    hFile << "   void clear();" << std::endl;
@@ -2462,7 +2759,8 @@ void CodeBuilder::writeClassdef(DOMElement* el)
             << "   hid_t hdf5Datatype(int inmemory=0, int verbose=0);"
             << std::endl
             << "#endif" << std::endl;
-      hFile << "   friend class HDDM_ElementList<"
+      hFile << "   friend class HDDM;" << std::endl
+            << "   friend class HDDM_ElementList<"
             << tagS.simpleType() << ">;" << std::endl
             << "   friend class HDDM_ElementLink<"
             << tagS.simpleType() << ">;" << std::endl
@@ -2473,7 +2771,13 @@ void CodeBuilder::writeClassdef(DOMElement* el)
    }
 
    hFile << "   void streamer(istream &istr);" << std::endl
-         << "   void streamer(ostream &ostr);" << std::endl;
+         << "   void streamer(ostream &ostr);" << std::endl
+         << "   static int min_wire_bytes();" << std::endl
+         << "   static const char *tag_name();" << std::endl;
+   if (tagS != "HDDM")
+   {
+      hFile << "   void rehost(HDDM *oldhost, HDDM *newhost);" << std::endl;
+   }
 
    for (unsigned int n = 0; n < myAttr->getLength(); n++)
    {
@@ -2627,6 +2931,37 @@ void CodeBuilder::writeClassdef(DOMElement* el)
    }
 }
 
+/* An element with no stored attributes and no children has no content to
+ * store, only its presence (see the comment in constructGroup). An attribute
+ * is stored when its value in the template is the name of a data type; any
+ * other value is a fixed value, which the header holds and the data do not.
+ */
+bool CodeBuilder::isEmptyElement(DOMElement* el)
+{
+   XtString tagS(el->getTagName());
+   if (children[tagS].size() > 0)
+   {
+      return false;
+   }
+   DOMNamedNodeMap* attrList = el->getAttributes();
+   for (unsigned int n = 0; n < attrList->getLength(); n++)
+   {
+      XtString nameS(attrList->item(n)->getNodeName());
+      XtString typeS(el->getAttribute(X(nameS)));
+      if (nameS == "minOccurs" || nameS == "maxOccurs")
+      {
+         continue;
+      }
+      if (typeS == "int" || typeS == "long" || typeS == "float" ||
+          typeS == "double" || typeS == "boolean" || typeS == "string" ||
+          typeS == "anyURI" || typeS == "Particle_t")
+      {
+         return false;
+      }
+   }
+   return true;
+}
+
 /* Generate class declarations for this tag and its descendants;
  * this function calls itself recursively
  */
@@ -2665,6 +3000,30 @@ void CodeBuilder::constructGroup(DOMElement* el)
       }
    }
    parentList.pop_back();
+
+   /* Presence of an element is not stored by the format. A single element
+    * (maxOccurs="1") with no stored attributes and no children has no
+    * content, so a record that holds it is written exactly as a record
+    * without it, and
+    * on reading the element is absent. Lists keep their count, so only the
+    * single element is affected. This is a property of the format and not
+    * an error, because existing models may hold such an element: the
+    * generator warns and goes on.
+    */
+   if (tagS != "HDDM" && isEmptyElement(el))
+   {
+      XtString maxS(el->getAttribute(X("maxOccurs")));
+      int rep = (maxS == "unbounded")? INT_MAX : atoi(S(maxS));
+      if (rep < 2)
+      {
+         std::cerr
+              << "hddm-cpp warning: element \"" << tagS << "\" has maxOccurs=1,"
+              << " no stored attributes (fixed values do not count) and no"
+              << " children. The format stores only the content of an"
+              << " element, so its presence is not stored: it is read back"
+              << " as absent." << std::endl;
+      }
+   }
 
    tagList.push_back(el);
 
@@ -2795,6 +3154,129 @@ void CodeBuilder::writeClassimp(DOMElement* el)
    else
    {
       hFile << std::endl << "{}" << std::endl << std::endl;
+   }
+
+   if (tagS == "HDDM")
+   {
+      // move constructor: the lists of elements move with their elements
+      // (the elements stay where they are on the heap), then every element
+      // and every list of children learns about its new record
+      parentTable_t::iterator piter;
+      hFile << "inline HDDM::HDDM(HDDM &&src) noexcept" << std::endl
+            << " : HDDM_Element()";
+      for (piter = parents.begin(); piter != parents.end(); ++piter)
+      {
+         XtString dnameS(piter->first);
+         if (dnameS != "HDDM")
+         {
+            hFile << "," << std::endl << "   m_" << dnameS
+                  << "_plist(std::move(src.m_" << dnameS << "_plist))";
+         }
+      }
+      for (citer = children[tagS].begin();
+           citer != children[tagS].end();
+           ++citer)
+      {
+         DOMElement *childEl = (DOMElement*)(*citer);
+         XtString cnameS(childEl->getTagName());
+         XtString repS(childEl->getAttribute(X("maxOccurs")));
+         int rep = (repS == "unbounded")? INT_MAX : atoi(S(repS));
+         hFile << "," << std::endl << "   m_" << cnameS
+               << ((rep > 1)? "_list" : "_link")
+               << "(src.m_" << cnameS << ((rep > 1)? "_list" : "_link") << ")";
+      }
+      hFile << std::endl
+            << "#ifdef HDF5_SUPPORT" << std::endl
+            << "   , m_hdf5_record(src.m_hdf5_record)," << std::endl
+            << "   m_hdf5_record_offset(src.m_hdf5_record_offset)," << std::endl
+            << "   m_hdf5_record_count(src.m_hdf5_record_count)," << std::endl
+            << "   m_hdf5_record_extent(src.m_hdf5_record_extent)," << std::endl
+            << "   m_hdf5_strings(std::move(src.m_hdf5_strings))" << std::endl
+            << "#endif" << std::endl
+            << "{" << std::endl
+            << "   m_host = this;" << std::endl;
+      for (citer = children[tagS].begin();
+           citer != children[tagS].end();
+           ++citer)
+      {
+         DOMElement *childEl = (DOMElement*)(*citer);
+         XtString cnameS(childEl->getTagName());
+         XtString repS(childEl->getAttribute(X("maxOccurs")));
+         int rep = (repS == "unbounded")? INT_MAX : atoi(S(repS));
+         hFile << "   m_" << cnameS << ((rep > 1)? "_list" : "_link")
+               << ".rehost(&m_" << cnameS << "_plist," << std::endl
+               << "               src.m_" << cnameS << "_plist.end(),"
+               << std::endl
+               << "               m_" << cnameS << "_plist.end(), &src, this);"
+               << std::endl;
+      }
+      for (piter = parents.begin(); piter != parents.end(); ++piter)
+      {
+         XtString dnameS(piter->first);
+         if (dnameS != "HDDM")
+         {
+            hFile << "   for (std::list<" << dnameS.simpleType()
+                  << "*>::iterator it = m_" << dnameS << "_plist.begin();"
+                  << std::endl
+                  << "        it != m_" << dnameS << "_plist.end(); ++it)"
+                  << std::endl
+                  << "   {" << std::endl
+                  << "      if (*it != 0)" << std::endl
+                  << "         (*it)->rehost(&src, this);" << std::endl
+                  << "   }" << std::endl;
+         }
+      }
+      // the moved-from record is left empty, ready to be filled again
+      for (citer = children[tagS].begin();
+           citer != children[tagS].end();
+           ++citer)
+      {
+         DOMElement *childEl = (DOMElement*)(*citer);
+         XtString cnameS(childEl->getTagName());
+         XtString repS(childEl->getAttribute(X("maxOccurs")));
+         int rep = (repS == "unbounded")? INT_MAX : atoi(S(repS));
+         hFile << "   src.m_" << cnameS << ((rep > 1)? "_list" : "_link")
+               << " = " << ((rep > 1)? cnameS.listType() : cnameS.linkType())
+               << "(&src.m_" << cnameS << "_plist," << std::endl
+               << "               src.m_" << cnameS << "_plist.end(),"
+               << std::endl
+               << "               src.m_" << cnameS << "_plist.end(), &src);"
+               << std::endl;
+      }
+      hFile << "#ifdef HDF5_SUPPORT" << std::endl
+            << "   memset(&src.m_hdf5_record, 0, sizeof(src.m_hdf5_record));"
+            << std::endl
+            << "   src.m_hdf5_record_offset = 0;" << std::endl
+            << "   src.m_hdf5_record_count = 0;" << std::endl
+            << "   src.m_hdf5_record_extent = 0;" << std::endl
+            << "   src.m_hdf5_strings.clear();" << std::endl
+            << "#endif" << std::endl
+            << "}" << std::endl << std::endl;
+   }
+   else
+   {
+      // called for every element of a record that has been moved
+      hFile << "inline void " << tagS.simpleType()
+            << "::rehost(HDDM *oldhost, HDDM *newhost) {" << std::endl
+            << "   if (m_parent == oldhost)" << std::endl
+            << "      m_parent = newhost;" << std::endl
+            << "   m_host = newhost;" << std::endl;
+      for (citer = children[tagS].begin();
+           citer != children[tagS].end();
+           ++citer)
+      {
+         DOMElement *childEl = (DOMElement*)(*citer);
+         XtString cnameS(childEl->getTagName());
+         XtString repS(childEl->getAttribute(X("maxOccurs")));
+         int rep = (repS == "unbounded")? INT_MAX : atoi(S(repS));
+         hFile << "   m_" << cnameS << ((rep > 1)? "_list" : "_link")
+               << ".rehost(&newhost->m_" << cnameS << "_plist," << std::endl
+               << "               oldhost->m_" << cnameS << "_plist.end(),"
+               << std::endl
+               << "               newhost->m_" << cnameS << "_plist.end(),"
+               << " oldhost, newhost);" << std::endl;
+      }
+      hFile << "}" << std::endl << std::endl;
    }
 
    hFile << "inline " << tagS.simpleType() << "::~"
@@ -3249,16 +3731,20 @@ void CodeBuilder::writeClassimp(DOMElement* el)
    {
       XtString attrS(myAttr->item(n)->getNodeName());
       XtString typeS(el->getAttribute(X(attrS)));
-      if (typeS == "int" || typeS == "long" || 
-          typeS == "float" || typeS == "double")
+      if (typeS == "int" || typeS == "long")
       {
 	     cFile << "        << \" " << attrS << "=\" << "
                << "m_" << attrS << std::endl;
       }
+      else if (typeS == "float" || typeS == "double")
+      {
+	     cFile << "        << \" " << attrS << "=\" << "
+               << "xml_number(m_" << attrS << ")" << std::endl;
+      }
       else if (typeS == "boolean")
       {
 	     cFile << "        << \" " << attrS << "=\" << "
-               << "((m_" << attrS << " == 0)? \"true\" : \"false\")"
+               << "((m_" << attrS << " != 0)? \"true\" : \"false\")"
                << std::endl;
       }
       else if (typeS == "string" || typeS == "anyURI")
@@ -3324,7 +3810,7 @@ void CodeBuilder::writeClassimp(DOMElement* el)
       if (typeS == "boolean")
       {
 	     cFile << "        << \" " << attrS << "=\" << "
-               << "((m_" << attrS << " == 0)? \"\\\"true\\\"\" : \"\\\"false\\\"\")"
+               << "((m_" << attrS << " != 0)? \"\\\"true\\\"\" : \"\\\"false\\\"\")"
                << std::endl;
       }
       else if (typeS == "Particle_t")
@@ -3336,8 +3822,11 @@ void CodeBuilder::writeClassimp(DOMElement* el)
       else
       {
 	     cFile << "        << \" " << attrS << "=\" << "
-               << "\"\\\"\" << get" << attrS.simpleType() 
-               << "() << \"\\\"\"" << std::endl;
+               << "\"\\\"\" << "
+               << ((typeS == "string" || typeS == "anyURI")? "xml_escape(" :
+                   (typeS == "float" || typeS == "double")? "xml_number(" : "(")
+               << "get" << attrS.simpleType()
+               << "()) << \"\\\"\"" << std::endl;
       }
    }
    if (children[tagS].size() > 0)
@@ -3403,8 +3892,17 @@ void CodeBuilder::writeClassimp(DOMElement* el)
          << "      if (HDDM::s_hdf5_datatype.find(tname)"
          << " != HDDM::s_hdf5_datatype.end())" << std::endl
          << "         return HDDM::s_hdf5_datatype[tname];" << std::endl
-         << "   }" << std::endl
-         << "   hid_t tid = H5Tcreate(H5T_COMPOUND, sizeof(*this));"
+         << "   }" << std::endl;
+   if (tagS != "HDDM" && isEmptyElement(el))
+   {
+      // HDF5 cannot describe a compound type without members, H5Tpack crashes
+      cFile << "   throw std::runtime_error(\"hddm_" << classPrefix
+            << "::" << tagS.simpleType() << "::hdf5Datatype - element \\\""
+            << tagS << "\\\" has no stored attributes and no children, "
+            << "which the HDF5 format cannot hold\");" << std::endl;
+   }
+   cFile << "   hid_t tid = H5Tcreate(H5T_COMPOUND, "
+         << ((tagS == "HDDM")? "sizeof(hdf5_record_t));" : "sizeof(*this));")
          << std::endl
          << "   hid_t vl_string_tid = H5Tcopy(H5T_C_S1);" << std::endl
          << "   H5Tset_size(vl_string_tid, H5T_VARIABLE);" << std::endl;
@@ -4148,6 +4646,12 @@ void CodeBuilder::writeClassimp(DOMElement* el)
                << "inline " << cnameS.listType() << " "
                << tagS.simpleType() << "::add" << cnameS.plural().simpleType()
                << "(int count, int start) {" << std::endl
+               << "   if (m_host == 0) {" << std::endl
+               << "      throw std::runtime_error(\"hddm_" << classPrefix
+               << "::" << tagS.simpleType() << "::add"
+               << cnameS.plural().simpleType() << " error - \"" << std::endl
+               << "         \"this element is a copy and has no record to add to.\");"
+               << std::endl << "   }" << std::endl
                << "   return m_" << cnameS << "_list.add(count,start);"
                << std::endl << "}" << std::endl << std::endl
                << "inline void " << tagS.simpleType() << "::delete"
@@ -4171,6 +4675,12 @@ void CodeBuilder::writeClassimp(DOMElement* el)
                << "inline " << cnameS.listType() << " "
                << tagS.simpleType() << "::add" << cnameS.plural().simpleType()
                << "(int count, int start) {" << std::endl
+               << "   if (m_host == 0) {" << std::endl
+               << "      throw std::runtime_error(\"hddm_" << classPrefix
+               << "::" << tagS.simpleType() << "::add"
+               << cnameS.plural().simpleType() << " error - \"" << std::endl
+               << "         \"this element is a copy and has no record to add to.\");"
+               << std::endl << "   }" << std::endl
                << "   return m_" << cnameS << "_link.add(count,start);"
                << std::endl << "}" << std::endl << std::endl
                << "inline void " << tagS.simpleType() << "::delete"
@@ -4257,6 +4767,29 @@ void CodeBuilder::writeStreamers(DOMElement* el)
          contV.push_back(contS + ((rep > 1)? "_list" : "_link"));
       }
    }
+
+   // smallest number of bytes an element of this tag takes in a record:
+   // 4 per attribute (8 for long and double), 4 per child size word
+   int minBytes = 0;
+   for (unsigned int n = 0; n < myAttr->getLength(); n++)
+   {
+      XtString attrS(myAttr->item(n)->getNodeName());
+      XtString typeS(el->getAttribute(X(attrS)));
+      if (typeS == "long" || typeS == "double")
+         minBytes += 8;
+      else if (typeS == "int" || typeS == "float" || typeS == "boolean" ||
+               typeS == "string" || typeS == "anyURI" || typeS == "Particle_t")
+         minBytes += 4;
+   }
+   minBytes += 4 * (int)contV.size();
+   hFile << "inline int " << tagS.simpleType() << "::min_wire_bytes() {"
+         << std::endl
+         << "   return " << minBytes << ";" << std::endl
+         << "}" << std::endl << std::endl;
+   hFile << "inline const char *" << tagS.simpleType() << "::tag_name() {"
+         << std::endl
+         << "   return \"" << tagS << "\";" << std::endl
+         << "}" << std::endl << std::endl;
 
    hFile << "inline void " << tagS.simpleType() << "::streamer"
          << "(istream &istr) {" << std::endl;
@@ -4416,6 +4949,41 @@ void CodeBuilder::constructIOstreams(DOMElement* el)
    "   return *this;\n"
    "}\n"
    "\n"
+   "inline int istream::getBytesLeft() {\n"
+   "   MY_SETUP\n"
+   "   return MY(event_size) + 4 - (int)MY(sbuf)->tellg();\n"
+   "}\n"
+   "\n"
+   "// the decompressor's own message when it ended the input with an error\n"
+   "inline std::string istream::decompress_reason() {\n"
+   "   MY_SETUP\n"
+   "   if (MY(status_bits) & k_bz2_compression) {\n"
+   "      xstream::bz::istreambuf *bz =\n"
+   "            dynamic_cast<xstream::bz::istreambuf*>(MY(xcmp));\n"
+   "      if (bz != 0)\n"
+   "         return bz->get_error();\n"
+   "   }\n"
+   "   else if (MY(status_bits) & k_z_compression) {\n"
+   "      xstream::z::istreambuf *z =\n"
+   "            dynamic_cast<xstream::z::istreambuf*>(MY(xcmp));\n"
+   "      if (z != 0)\n"
+   "         return z->get_error();\n"
+   "   }\n"
+   "   return \"\";\n"
+   "}\n"
+   "\n"
+   "// a read from the input came up short: say why, with the decompressor's\n"
+   "// text if the input is compressed and ended in an error\n"
+   "inline void istream::read_failed(const char *what) {\n"
+   "   std::string why = decompress_reason();\n"
+   "   if (why.size() > 0)\n"
+   "      throw std::runtime_error(\"hddm_"
+                << classPrefix << "::istream::operator>> error -\"\n"
+   "                               \" decompression error on input: \" + why);\n"
+   "   throw std::runtime_error(std::string(\"hddm_"
+                << classPrefix << "::istream::operator>> error -\") + what);\n"
+   "}\n"
+   "\n"
    "inline void istream::reset_sequencer() {\n"
    "   MY_SETUP\n"
    "   MY(sequencing) = 0;\n"
@@ -4448,15 +5016,38 @@ void CodeBuilder::constructIOstreams(DOMElement* el)
    "   MY(sbuf)->reset();\n"
    "   *this << (streamable&)record;\n"
    "   while (MY(sbuf)->size() == MY(event_buffer_size)) {\n"
+   "      if (MY(event_buffer_size) > xstream::max_record_size) {\n"
+   "         throw std::runtime_error(\"hddm_"
+                << classPrefix << "::ostream::operator<< error - \"\n"
+   "                               \"record is larger than the limit of \" +\n"
+   "                               std::to_string(xstream::max_record_size) +\n"
+   "                               \" bytes!\");\n"
+   "      }\n"
+   "      int newsize = MY(event_buffer_size) * 2;\n"
+   "      char *newbuf = new (std::nothrow) char[newsize];\n"
+   "      if (newbuf == 0) {\n"
+   "         throw std::runtime_error(\"hddm_"
+                << classPrefix << "::ostream::operator<< error - \"\n"
+   "                               \"cannot allocate a buffer for the record!\");\n"
+   "      }\n"
    "      delete MY(xstr);\n"
    "      delete MY(sbuf);\n"
-   "      char *newbuf = new char[MY(event_buffer_size) *= 2];\n"
+   "      MY(event_buffer_size) = newsize;\n"
    "      MY(sbuf) = new ostreambuffer(newbuf, MY(event_buffer_size));\n"
    "      MY(xstr) = new xstream::xdr::ostream(MY(sbuf));\n"
    "      delete [] MY(event_buffer);\n"
    "      MY(event_buffer) = newbuf;\n"
    "      *this << (streamable&)record;\n"
    "   }\n" 
+   "   if (MY(sbuf)->size() - 4 > xstream::max_record_size) {\n"
+   "      throw std::runtime_error(\"hddm_"
+                << classPrefix << "::ostream::operator<< error - \"\n"
+   "                               \"record of \" +\n"
+   "                               std::to_string(MY(sbuf)->size() - 4) +\n"
+   "                               \" bytes is larger than the limit of \" +\n"
+   "                               std::to_string(xstream::max_record_size) +\n"
+   "                               \" bytes!\");\n"
+   "   }\n"
    "   lock_streambufs();\n"
    "   update_streambufs();\n"
    "   if ((MY(status_bits) & k_crc32_integrity) != 0) {\n"

@@ -36,6 +36,16 @@ namespace digest{
         _digest=0;
     }
 
+    adler32::adler32()
+    {
+        _digest = ::adler32(0L, Z_NULL, 0);
+    }
+
+    void adler32::reset_digest()
+    {
+        _digest = ::adler32(0L, Z_NULL, 0);
+    }
+
     void adler32::calculate_digest()
     {
         LOG("digest::adler32::calculate_digest");

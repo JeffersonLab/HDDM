@@ -666,7 +666,7 @@ XtString XtString::plural()
    {
       p.replace(len-3,3,"ta");
    }
-   else if (len > 1 && p.substr(len-3,3) == "ies")
+   else if (len > 2 && p.substr(len-3,3) == "ies")
    {
       p.replace(len-3,3,"iesList");
    }
@@ -682,7 +682,7 @@ XtString XtString::plural()
    {
       p.replace(len-1,1,"ses");
    }
-   else if (len > 1)
+   else
    {
       p += "s";
    }
@@ -1360,9 +1360,11 @@ void CodeBuilder::constructReadFunc(DOMElement* topEl)
          << "   {"                                              << std::endl
          << "      fprintf(stderr,\"hddm error - \""            << std::endl
          << "      \"stream compression and/or integrity checks"
-                   " found in input stream.\\n\""               << std::endl
+                   " found in input stream %s.\\n\""            << std::endl
          << "      \"These features are not supported by the"
-                   " hddm c i/o interface.\\n\");"              << std::endl
+                   " hddm c i/o interface.\\n\","            << std::endl
+         << "      (fp->filename[0])? fp->filename :"                  << std::endl
+         << "       \"(standard input)\");"                  << std::endl
          << "      fprintf(stderr,\"You must use the c++ interface"
                    " to read this file.\\n\");"                 << std::endl
          << "      exit(9);"                                    << std::endl
@@ -1370,7 +1372,10 @@ void CodeBuilder::constructReadFunc(DOMElement* topEl)
          << "   else if ((int)size + 4 > fp->iobuffer_size)"    << std::endl
          << "   {"                                              << std::endl
          << "      xdr_destroy(fp->xdrs);"                      << std::endl
-         << "      char *newbuf = (char*)malloc(fp->iobuffer_size *= 2);"
+         << "      char *newbuf = (char*)malloc(fp->iobuffer_size =\n"
+                  "            (fp->iobuffer_size < 0x40000000 &&\n"
+                  "             2 * fp->iobuffer_size > (int)size + 4)?\n"
+                  "             2 * fp->iobuffer_size : (int)size + 4);"
                                                                 << std::endl
          << "      memcpy(newbuf,fp->iobuffer,4);"              << std::endl
          << "      free(fp->iobuffer);"                         << std::endl
@@ -1382,8 +1387,10 @@ void CodeBuilder::constructReadFunc(DOMElement* topEl)
          << "   if (fread(fp->iobuffer+4,1,size,fp->fd) != size)" << std::endl
          << "   {"                                              << std::endl
          << "      fprintf(stderr,\"hddm error - \""            << std::endl
-         << "      \"read failed on input hddm stream, \""      << std::endl
-         << "      \"cannot continue.\\n\");"                   << std::endl
+         << "      \"read failed on input hddm stream %s, \""   << std::endl
+         << "      \"cannot continue.\\n\","                  << std::endl
+         << "      (fp->filename[0])? fp->filename :"                  << std::endl
+         << "       \"(standard input)\");"                  << std::endl
          << "      exit(9);"                                    << std::endl
          << "   }"                                              << std::endl
          << "   xdr_setpos64(fp->xdrs,base);"                   << std::endl
@@ -1421,9 +1428,11 @@ void CodeBuilder::constructSkipFunc()
          << "      {"                                           << std::endl
          << "         fprintf(stderr,\"hddm error - \""         << std::endl
          << "         \"stream compression and/or integrity "
-                      "checks found in input stream.\\n\""      << std::endl
+                      "checks found in input stream %s.\\n\""   << std::endl
          << "         \"These features are not supported "
-                      "by the hddm c i/o interface.\\n\");"     << std::endl
+                      "by the hddm c i/o interface.\\n\","     << std::endl
+         << "         (fp->filename[0])? fp->filename :"                  << std::endl
+         << "          \"(standard input)\");"                  << std::endl
          << "         fprintf(stderr,\"You must use the c++ "
          <<           "interface to read this file.\\n\");"     << std::endl
          << "         exit(9);"                                 << std::endl
@@ -1431,7 +1440,10 @@ void CodeBuilder::constructSkipFunc()
          << "      else if ((int)size + 4 > fp->iobuffer_size)" << std::endl
          << "      {"                                           << std::endl
          << "         xdr_destroy(fp->xdrs);"                   << std::endl
-         << "         char *newbuf = (char*)malloc(fp->iobuffer_size *= 2);"
+         << "         char *newbuf = (char*)malloc(fp->iobuffer_size =\n"
+                  "            (fp->iobuffer_size < 0x40000000 &&\n"
+                  "             2 * fp->iobuffer_size > (int)size + 4)?\n"
+                  "             2 * fp->iobuffer_size : (int)size + 4);"
                                                                 << std::endl
          << "         memcpy(newbuf,fp->iobuffer,4);"           << std::endl
          << "         free(fp->iobuffer);"                      << std::endl
@@ -1442,8 +1454,10 @@ void CodeBuilder::constructSkipFunc()
          << "      if (fread(fp->iobuffer+4,1,size,fp->fd) != size)" << std::endl
          << "      {"                                           << std::endl
          << "         fprintf(stderr,\"hddm error - \""         << std::endl
-         << "         \"read failed on input hddm stream, \""   << std::endl
-         << "         \"cannot continue.\\n\");"                << std::endl
+         << "         \"read failed on input hddm stream %s, \"" << std::endl
+         << "         \"cannot continue.\\n\","               << std::endl
+         << "         (fp->filename[0])? fp->filename :"                  << std::endl
+         << "          \"(standard input)\");"                  << std::endl
          << "         exit(9);"                                 << std::endl
          << "      }"                                           << std::endl
          << "   }"                                              << std::endl
@@ -1621,7 +1635,9 @@ void CodeBuilder::constructPackers()
                   << nameStr << ", hddm_" + classPrefix
                   << "_stringsize))"                            << std::endl
                   << "         XDRerror();"                     << std::endl;
-            cFile << "      FREE(this1->" << nameStr << ");"    << std::endl;
+            cFile << "      if (this1->" << nameStr << " != (string_t)"
+                  << "&hddm_" + classPrefix + "_nullTarget)"  << std::endl
+                  << "         FREE(this1->" << nameStr << ");" << std::endl;
          }
          else if (typeS == "anyURI")
          {
@@ -1629,7 +1645,9 @@ void CodeBuilder::constructPackers()
                   << nameStr << ", hddm_" + classPrefix
                   << "_stringsize))"                            << std::endl
                   << "          XDRerror();"                    << std::endl;
-            cFile << "      FREE(this1->" << nameStr << ");"    << std::endl;
+            cFile << "      if (this1->" << nameStr << " != (string_t)"
+                  << "&hddm_" + classPrefix + "_nullTarget)"  << std::endl
+                  << "         FREE(this1->" << nameStr << ");" << std::endl;
          }
          else
          {
@@ -1822,21 +1840,16 @@ void CodeBuilder::writeMatcher()
                                                                 << std::endl
          << "static char* getEndTag(char* d, char* tag)"        << std::endl
          << "{"                                                 << std::endl
-         << "   char line[500];"                                << std::endl
          << "   char endTag[512];"                              << std::endl
-         << "   strncpy_s(line,500,d,499);"                     << std::endl
-         << "   line[499] = 0;"                                 << std::endl
-         << "   //size_t nleft = 499;"                          << std::endl
-         << "   char *ptr = 0;"                                 << std::endl
-         << "   if (strstr(strtok_s(line,"
-         << "\"\\n\",&ptr),\"/>\") == 0)"                       << std::endl
-         << "   {"                                              << std::endl
-         << "      snprintf(endTag,500,\"</%s>\",tag);"         << std::endl
-         << "   }"                                              << std::endl
-         << "   else"                                           << std::endl
-         << "   {"                                              << std::endl
-         << "      strncpy_s(endTag,500,\"/>\",3);"             << std::endl
-         << "   }"                                              << std::endl
+         << "   char* first = d + strspn(d,\"\\n\");"             << std::endl
+         << "   char* eol = strchr(first,'\\n');"                << std::endl
+         << "   char* self;"                                    << std::endl
+         << "   if (eol) *eol = 0;"                             << std::endl
+         << "   self = strstr(first,\"/>\");"                   << std::endl
+         << "   if (eol) *eol = '\\n';"                          << std::endl
+         << "   if (self)"                                      << std::endl
+         << "      return self;"                                << std::endl
+         << "   snprintf(endTag,512,\"</%s>\",tag);"            << std::endl
          << "   return strstr(d,endTag);"                       << std::endl
          << "}"                                                 << std::endl
                                                                 << std::endl
@@ -1937,9 +1950,7 @@ void CodeBuilder::writeMatcher()
          << "         b = strchr(b+1,'\\n');"                   << std::endl
          << "         while (getTag(b,btag) > blevel)"          << std::endl
          << "         {"                                        << std::endl
-         << "            this1->popList[this1->popListLength++] = matches(b,c);"
-                                                                << std::endl
-         << "            if (this1->popListLength > "
+         << "            if (this1->popListLength >= "
          << MAX_POPLIST_LENGTH << ")"                           << std::endl
          << "            {"                                     << std::endl
          << "               fprintf(stderr,"
@@ -1948,6 +1959,8 @@ void CodeBuilder::writeMatcher()
          << "\"Increase MAX_POPLIST_LENGTH and recompile.\\n\");" << std::endl
          << "               exit(9);"                           << std::endl
          << "            }"                                     << std::endl
+         << "            this1->popList[this1->popListLength++] = matches(b,c);"
+                                                                << std::endl
          << "            b = getEndTag(b,btag);"                << std::endl
          << "            b = strchr(b+1,'\\n');"                << std::endl
          << "         }"                                        << std::endl
@@ -2036,7 +2049,8 @@ void CodeBuilder::constructOpenFunc(DOMElement* el)
                                                                 << std::endl
          << "         exit(9);"                                 << std::endl
          << "      }"                                           << std::endl
-         << "      if (fgets(p,1000,fp->fd) == 0)"              << std::endl
+         << "      if (fgets(p,(int)(hddm_" + classPrefix + "_headersize - (p-head)),fp->fd) == 0)"
+                                                                << std::endl
          << "      {"                                           << std::endl
          << "         break;"                                   << std::endl
          << "      }"                                           << std::endl
