@@ -167,6 +167,7 @@ class CodeBuilder
    parentList_t parentList;
    parentTable_t parents;
    parentTable_t children;
+   bool isEmptyElement(DOMElement* el);
    int element_in_list(XtString &name, parentList_t list);
 };
 
@@ -2887,6 +2888,28 @@ void CodeBuilder::writeClassdef(DOMElement* el)
    }
 }
 
+/* An element with no attributes and no children has no content to store,
+ * only its presence (see the comment in constructGroup).
+ */
+bool CodeBuilder::isEmptyElement(DOMElement* el)
+{
+   XtString tagS(el->getTagName());
+   if (children[tagS].size() > 0)
+   {
+      return false;
+   }
+   DOMNamedNodeMap* attrList = el->getAttributes();
+   for (unsigned int n = 0; n < attrList->getLength(); n++)
+   {
+      XtString nameS(attrList->item(n)->getNodeName());
+      if (nameS != "minOccurs" && nameS != "maxOccurs")
+      {
+         return false;
+      }
+   }
+   return true;
+}
+
 /* Generate class declarations for this tag and its descendants;
  * this function calls itself recursively
  */
@@ -3793,8 +3816,16 @@ void CodeBuilder::writeClassimp(DOMElement* el)
          << "      if (HDDM::s_hdf5_datatype.find(tname)"
          << " != HDDM::s_hdf5_datatype.end())" << std::endl
          << "         return HDDM::s_hdf5_datatype[tname];" << std::endl
-         << "   }" << std::endl
-         << "   hid_t tid = H5Tcreate(H5T_COMPOUND, "
+         << "   }" << std::endl;
+   if (tagS != "HDDM" && isEmptyElement(el))
+   {
+      // HDF5 cannot describe a compound type without members, H5Tpack crashes
+      cFile << "   throw std::runtime_error(\"hddm_" << classPrefix
+            << "::" << tagS.simpleType() << "::hdf5Datatype - element \\\""
+            << tagS << "\\\" has no attributes and no children, "
+            << "which the HDF5 format cannot hold\");" << std::endl;
+   }
+   cFile << "   hid_t tid = H5Tcreate(H5T_COMPOUND, "
          << ((tagS == "HDDM")? "sizeof(hdf5_record_t));" : "sizeof(*this));")
          << std::endl
          << "   hid_t vl_string_tid = H5Tcopy(H5T_C_S1);" << std::endl
