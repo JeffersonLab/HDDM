@@ -426,6 +426,15 @@ namespace z {
         }
     }
 
+    // A text block where a block size was expected: the header of a second
+    // file follows the last compressed block of the first one.
+    [[noreturn]] static void concatenated_files(istreambuf *sb) {
+        std::string what = "unexpected data after end of compressed stream "
+                           "(concatenated files?)";
+        fprintf(stderr, "%s\n", what.c_str());
+        throw decompress_error(sb, what);
+    }
+
     void istreambuf::raise_error(int err) {
         std::string what = error_str(err);
 
@@ -607,6 +616,10 @@ namespace z {
                     return;
                 }
             }
+            if (leftovers->buf[0] == '<') { // xml header of the next file
+                MUTEX_ESCAPE
+                concatenated_files(this);
+            }
             if (leftovers->buf[0] == 0) { // z blocks have prefixed blocksize
                 int *size = (int*)leftovers->buf;
                 block_size = ntohl(*size);
@@ -679,12 +692,6 @@ namespace z {
         if (Z_STREAM_END == cret) {
             z_strm->avail_in = 0;
             block_next = 0;
-        }
-        else if (cret == Z_DATA_ERROR && z_strm->avail_in == 0) {
-            // Ignore CRC errors at the end of stream because we may not have
-            // started inflating at the beginning. We can rely on the CRC
-            // checks that are present within each compressed block anyway.
-            end = true;
         }
         else if (Z_OK != cret) {
             printf("z input stream crapping out, cret is %d\n", cret);
