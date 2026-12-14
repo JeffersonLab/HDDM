@@ -82,6 +82,11 @@
 #include <iomanip>
 #include <limits>
 #include <charconv>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <type_traits>
 
 #include "particleType.h"
 #include "hddm-record-reader.hpp"
@@ -179,14 +184,61 @@ class ostreambuffer : public std::streambuf {
    }
 };
 
-// float and double attributes: the shortest text that reads back as exactly
-// the same value (std::to_chars)
+// float and double are written with the shortest text that reads back
+// exactly (0.1 stays 0.1), as std::to_chars writes it. Where the C++
+// library has no floating-point std::to_chars (libstdc++ before GCC 11,
+// as in manylinux2014) the same text is built from printf("%.*e"):
+// the fewest significant digits that read back to the same value, written
+// fixed or scientific, whichever is shorter (fixed on a tie); a fixed integer
+// is written with all of its digits, as std::to_chars does.
 template <class T>
 static std::string shortest(T value)
 {
+#if defined(__cpp_lib_to_chars) && __cpp_lib_to_chars >= 201611L && !defined(HDDM_NO_FLOAT_TO_CHARS)
    char buf[64];
-   auto res = std::to_chars(buf, buf + sizeof(buf), value);
+   std::to_chars_result res = std::to_chars(buf, buf + sizeof(buf), value);
    return std::string(buf, res.ptr);
+#else
+   std::string sign(std::signbit(value)? "-" : "");
+   if (std::isnan(value))
+      return sign + "nan";
+   if (std::isinf(value))
+      return sign + "inf";
+   if (value == 0)
+      return sign + "0";
+   char buf[64];
+   int prec = (std::fabs(value) < std::numeric_limits<T>::min())?
+              1 : std::numeric_limits<T>::digits10;
+   for (; prec < std::numeric_limits<T>::max_digits10; ++prec) {
+      std::snprintf(buf, sizeof(buf), "%.*e", prec - 1, (double)value);
+      if (std::is_same<T, float>::value? std::strtof(buf, 0) == value
+                                        : std::strtod(buf, 0) == value)
+         break;
+   }
+   std::snprintf(buf, sizeof(buf), "%.*e", prec - 1, (double)std::fabs(value));
+   std::string text(buf);
+   size_t e = text.find('e');
+   int exp10 = std::atoi(text.c_str() + e + 1);
+   std::string digits = text.substr(0, 1) + (e > 2? text.substr(2, e - 2) : "");
+   digits.erase(digits.find_last_not_of('0') + 1);
+   int n = (int)digits.size();
+   std::string sci = digits.substr(0, 1);
+   if (n > 1)
+      sci += "." + digits.substr(1);
+   char ebuf[16];
+   std::snprintf(ebuf, sizeof(ebuf), "e%c%02d", (exp10 < 0)? '-' : '+', std::abs(exp10));
+   sci += ebuf;
+   std::string fix;
+   if (exp10 >= n - 1) {
+      std::snprintf(buf, sizeof(buf), "%.0f", (double)std::fabs(value));
+      fix = (std::strlen(buf) < sizeof(buf) - 1)? buf : sci + "x";
+   }
+   else if (exp10 >= 0)
+      fix = digits.substr(0, exp10 + 1) + "." + digits.substr(exp10 + 1);
+   else
+      fix = "0." + std::string(-exp10 - 1, '0') + digits;
+   return sign + ((fix.size() <= sci.size())? fix : sci);
+#endif
 }
 
 // string and anyURI attributes: the escape set of the generated library
